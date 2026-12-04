@@ -1,0 +1,318 @@
+import express from 'express';
+import db from '../db/database.js';
+import { v4 as uuidv4 } from 'uuid';
+import fs from 'fs';
+import path from 'path';
+import { copyTemplate } from '../services/templateService.js';
+import { exportProjectAsZip } from '../services/exportService.js';
+import { getOutputPdfPath, cleanBuild } from '../services/compiler.js';
+import { scheduleProjectSync } from '../services/syncService.js';
+import { projectPath, resolveInProject, hasCustomLocation, registerProjectLocation } from '../config/paths.js';
+import { createProjectFolder, discardProjectFolder } from '../services/projectLocation.js';
+import { validateProject } from '../middleware/validateProject.js';
+import { TEMPLATES, COMPILERS } from '../../../shared/constants.js';
+import { ensureProjectHistory, removeProjectHistory } from '../services/historyService.js';
+import multer from 'multer';
+import { uploadQuarantineDir } from '../config/paths.js';
+import { FILE_LIMITS } from '../security/filePolicy.js';
+import { requireLocalAction } from '../middleware/localAction.js';
+import { importGithub, importUpload } from '../services/projectImport.js';
+
+/**
+ * A compile target / main_file must stay inside the project and must not
+ * look like a CLI flag (it is passed to latexmk's argv).
+ */
+export function isSafeTexPath(projectId, file) {
+  if (typeof file !== 'string' || !file || file.startsWith('-')) return false;
+  return resolveInProject(projectId, file) !== null;
+}
+
+const router = express.Router();
+
+const safeName = (name) => name.replace(/[^a-z0-9]/gi, '_');
+
+// GET /api/projects - all non-archived projects
+router.get('/', (req, res, next) => {
+  try {
+    const projects = db.prepare('SELECT * FROM projects WHERE is_archived = 0 ORDER BY updated_at DESC').all();
+    res.json({ data: projects });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/projects/:id - single project
+router.get('/:id', validateProject, (req, res) => {
+  res.json({ data: req.project });
+});
+
+// A folder chosen by the user is outside TexOwl's data directory, so only
+// TexOwl's own page may ask for one.
+const localWhenLocation = (req, res, next) => (
+  req.body?.location ? requireLocalAction(req, res, next) : next()
+);
+
+// POST /api/projects - create from template, optionally in a chosen folder
+router.post('/', localWhenLocation, async (req, res, next) => {
+  const { name, template, compiler, location } = req.body;
+  if (!name || !name.trim()) {
+    return res.status(400).json({ error: true, message: 'Project name is required' });
+  }
+
+  const id = uuidv4();
+  const selectedTemplate = template || 'article';
+  const selectedCompiler = compiler || 'pdflatex';
+
+  if (!TEMPLATES.some((t) => t.id === selectedTemplate)) {
+    return res.status(400).json({ error: true, message: 'Unknown template' });
+  }
+  if (!COMPILERS.includes(selectedCompiler)) {
+    return res.status(400).json({ error: true, message: 'Unknown compiler' });
+  }
+
+  let folder = null;
+  try {
+    if (location) folder = createProjectFolder(location, name.trim());
+  } catch (error) {
+    return error.status ? res.status(error.status).json({ error: true, message: error.message }) : next(error);
+  }
+
+  try {
+    db.prepare('INSERT INTO projects (id, name, compiler, location) VALUES (?, ?, ?, ?)')
+      .run(id, name.trim(), selectedCompiler, folder);
+    if (folder) registerProjectLocation(id, folder);
+
+    const projDir = projectPath(id);
+    fs.mkdirSync(projDir, { recursive: true });
+
+    const copiedFiles = copyTemplate(id, selectedTemplate);
+
+    const insertFile = db.prepare(
+      'INSERT INTO files (id, project_id, path, type, size_bytes) VALUES (?, ?, ?, ?, ?)',
+    );
+    for (const file of copiedFiles) {
+      const stats = fs.statSync(path.join(projDir, file.path));
+      insertFile.run(uuidv4(), id, file.path, file.type, stats.size);
+    }
+
+    // History is part of project creation, not an optional add-on.
+    await ensureProjectHistory(id);
+
+    const newProject = db.prepare('SELECT * FROM projects WHERE id = ?').get(id);
+    res.status(201).json({ data: newProject });
+  } catch (error) {
+    try {
+      db.prepare('DELETE FROM files WHERE project_id = ?').run(id);
+      db.prepare('DELETE FROM projects WHERE id = ?').run(id);
+      if (folder) discardProjectFolder(id, folder);
+      else fs.rmSync(projectPath(id), { recursive: true, force: true });
+      await removeProjectHistory(id);
+    } catch { /* preserve the original creation error */ }
+    next(error);
+  }
+});
+
+// POST /api/projects/import/upload - new project from a .zip or one .tex file
+const importArchive = multer({
+  storage: multer.diskStorage({
+    destination: (_req, _file, callback) => callback(null, uploadQuarantineDir),
+    filename: (_req, _file, callback) => callback(null, uuidv4()),
+  }),
+  limits: { fileSize: FILE_LIMITS.maxProjectBytes, files: 1, fields: 5 },
+}).single('file');
+
+const importReply = (res, result) => {
+  scheduleProjectSync(result.project.id);
+  res.status(201).json({
+    data: result.project,
+    imported: result.imported,
+    skipped: result.skipped,
+    otherFiles: result.otherFiles,
+    mainFile: result.mainFile,
+    compiler: result.compiler,
+    source: result.source,
+  });
+};
+
+const importFailure = (res, next, error) => {
+  if (error.status && error.status < 500 || error.status === 502 || error.status === 503 || error.status === 504) {
+    return res.status(error.status).json({ error: true, message: error.message, skipped: error.skipped });
+  }
+  return next(error);
+};
+
+router.post('/import/upload', requireLocalAction, (req, res, next) => {
+  importArchive(req, res, async (uploadError) => {
+    const stored = req.file?.path;
+    try {
+      if (uploadError) {
+        const tooBig = uploadError.code === 'LIMIT_FILE_SIZE';
+        return res.status(tooBig ? 413 : 400).json({
+          error: true,
+          message: tooBig
+            ? `The file is larger than ${Math.floor(FILE_LIMITS.maxProjectBytes / 1024 / 1024)} MB.`
+            : `Upload rejected: ${uploadError.message}`,
+        });
+      }
+      if (!req.file) return res.status(400).json({ error: true, message: 'Choose a .zip file to upload.' });
+      const buffer = fs.readFileSync(stored);
+      const result = await importUpload({
+        fileName: req.file.originalname,
+        buffer,
+        name: req.body.name,
+        compiler: req.body.compiler,
+        location: req.body.location,
+      });
+      return importReply(res, result);
+    } catch (error) {
+      return importFailure(res, next, error);
+    } finally {
+      if (stored) fs.rm(stored, { force: true }, () => {});
+    }
+  });
+});
+
+// POST /api/projects/import/github - new project from a GitHub repository
+router.post('/import/github', requireLocalAction, async (req, res, next) => {
+  try {
+    const { url, branch, token, name, compiler, location } = req.body || {};
+    importReply(res, await importGithub({ url, branch, token, name, compiler, location }));
+  } catch (error) {
+    importFailure(res, next, error);
+  }
+});
+
+// PUT /api/projects/:id - update name/description/compiler/main_file
+router.put('/:id', validateProject, (req, res, next) => {
+  const { name, description, compiler, main_file } = req.body;
+  if (compiler != null && !COMPILERS.includes(compiler)) {
+    return res.status(400).json({ error: true, message: 'Unknown compiler' });
+  }
+  if (main_file != null && !isSafeTexPath(req.project.id, main_file)) {
+    return res.status(400).json({ error: true, message: 'Invalid main file path' });
+  }
+  try {
+    db.prepare(`
+      UPDATE projects SET
+        name = COALESCE(?, name),
+        description = COALESCE(?, description),
+        compiler = COALESCE(?, compiler),
+        main_file = COALESCE(?, main_file),
+        updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(name ?? null, description ?? null, compiler ?? null, main_file ?? null, req.project.id);
+
+    scheduleProjectSync(req.project.id); // renames the cloud folder too
+    res.json({ data: db.prepare('SELECT * FROM projects WHERE id = ?').get(req.project.id) });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// DELETE /api/projects/:id - delete project, its files, and build artifacts.
+// A project saved in a folder the user chose is only removed from TexOwl:
+// that folder and its files are never deleted.
+router.delete('/:id', validateProject, async (req, res, next) => {
+  const { id } = req.project;
+  const ownFolder = hasCustomLocation(id);
+  try {
+    db.prepare('DELETE FROM files WHERE project_id = ?').run(id);
+    db.prepare('DELETE FROM compile_history WHERE project_id = ?').run(id);
+    db.prepare('DELETE FROM projects WHERE id = ?').run(id);
+    if (ownFolder) registerProjectLocation(id, null);
+
+    // A just-killed compiler may hold file locks for a moment (Windows):
+    // retry removal briefly instead of failing the whole request.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        if (!ownFolder) fs.rmSync(projectPath(id), { recursive: true, force: true });
+        cleanBuild(id);
+        break;
+      } catch (err) {
+        if (attempt >= 4) throw err;
+        await new Promise((r) => setTimeout(r, 500));
+      }
+    }
+
+    await removeProjectHistory(id);
+
+    res.status(204).end();
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/projects/:id/duplicate
+router.post('/:id/duplicate', validateProject, async (req, res, next) => {
+  const project = req.project;
+  const newId = uuidv4();
+
+  try {
+    db.prepare('INSERT INTO projects (id, name, compiler, main_file, user_id) VALUES (?, ?, ?, ?, ?)').run(
+      newId, `${project.name} (Copy)`, project.compiler, project.main_file, project.user_id,
+    );
+
+    fs.cpSync(projectPath(project.id), projectPath(newId), { recursive: true });
+
+    const files = db.prepare('SELECT * FROM files WHERE project_id = ?').all(project.id);
+    const insertFile = db.prepare('INSERT INTO files (id, project_id, path, type, size_bytes) VALUES (?, ?, ?, ?, ?)');
+    for (const f of files) {
+      insertFile.run(uuidv4(), newId, f.path, f.type, f.size_bytes);
+    }
+
+    // A duplicate starts an independent history rather than sharing refs.
+    await ensureProjectHistory(newId);
+
+    res.json({ data: { id: newId }, message: 'Project duplicated successfully' });
+  } catch (error) {
+    try {
+      db.prepare('DELETE FROM files WHERE project_id = ?').run(newId);
+      db.prepare('DELETE FROM projects WHERE id = ?').run(newId);
+      fs.rmSync(projectPath(newId), { recursive: true, force: true });
+      await removeProjectHistory(newId);
+    } catch { /* preserve the original duplication error */ }
+    next(error);
+  }
+});
+
+// GET /api/projects/:id/zip - download project source as ZIP
+router.get('/:id/zip', validateProject, async (req, res, next) => {
+  try {
+    const zipBuffer = await exportProjectAsZip(req.project.id, req.project.name);
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeName(req.project.name)}.zip"`);
+    res.send(zipBuffer);
+  } catch (error) {
+    next(error);
+  }
+});
+
+/**
+ * GET /api/projects/:id/pdf - stream the compiled PDF (binary).
+ * Inline by default (the in-app viewer fetches this as ArrayBuffer);
+ * pass ?download=1 for a save-as download.
+ */
+router.get('/:id/pdf', validateProject, (req, res) => {
+  let target = req.project.main_file || 'main.tex';
+  if (req.query.file) {
+    if (!isSafeTexPath(req.project.id, String(req.query.file))) {
+      return res.status(400).json({ error: true, message: 'Invalid file path' });
+    }
+    target = String(req.query.file);
+  }
+  const draft = req.query.draft === '1';
+  const scope = typeof req.query.scope === 'string' && req.query.scope ? req.query.scope : null;
+  const pdfPath = getOutputPdfPath(req.project.id, target, { draft, scope });
+  if (!pdfPath) {
+    return res.status(404).json({ error: true, message: 'PDF not found. Please compile the project first.' });
+  }
+
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Cache-Control', 'no-store'); // always the latest compile
+  if (req.query.download) {
+    res.setHeader('Content-Disposition', `attachment; filename="${safeName(req.project.name)}.pdf"`);
+  }
+  fs.createReadStream(pdfPath).pipe(res);
+});
+
+export default router;

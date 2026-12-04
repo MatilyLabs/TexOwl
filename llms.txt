@@ -1,0 +1,44 @@
+# TexOwl
+
+> TexOwl is a free, open-source (GNU AGPL v3) LaTeX editor for Windows, macOS and Linux that works like Overleaf but runs on the user's own computer. It shows LaTeX source and a live PDF preview side by side and compiles locally with MiKTeX, TeX Live or MacTeX through latexmk. There is no account, no subscription and no compile timeout, and it works offline. It is a free, offline alternative to Overleaf.
+
+Key facts:
+
+- Product: TexOwl, a desktop LaTeX editor and Overleaf alternative
+- Price: completely free for everyone, for any purpose including commercial use; no paid plan, no account
+- Licence: GNU AGPL v3 (AGPL-3.0-only) with additional terms (attribution, marked changes, no use of the TexOwl name/logo for derived products)
+- Author: Ripon Chandra Malo and Matily (https://matily.org)
+- Platforms: Windows 10/11 x64 (signed EXE installer), macOS on Apple Silicon and Intel (signed and notarized DMG), Linux x64 (AppImage and .deb)
+- Requires: a TeX distribution (MiKTeX, TeX Live or MacTeX); TexOwl detects it and guides installation if missing
+- Compilers: pdfLaTeX, XeLaTeX, LuaLaTeX via latexmk; BibTeX and biber
+- Compile limit: none (compiles on the user's own computer); Overleaf's free plan stops compiles after 10 seconds
+- Editor: split code + PDF view, LaTeX syntax highlighting, autocomplete for commands, environments, labels and citations, snippets, document outline, light and dark themes
+- PDF: live preview, SyncTeX in both directions (PDF to source and source to PDF)
+- Compile modes: full document; current part only (one chapter from \include or \input); draft compile (whole text, figures replaced by same-size empty boxes); current part as a draft (fastest). Each mode builds separately, so previews never replace the full PDF
+- Import: Overleaf projects as .zip (Overleaf Menu > Download > Source), single .tex files, GitHub repositories (public or private, a branch or a subfolder)
+- History: full local project history with named checkpoints
+- Sync: through the user's own Dropbox, Google Drive, OneDrive or iCloud Drive folder
+- Packages: finds missing LaTeX packages from the error and installs them, automatically or after asking
+- Figures: PDF, PNG, JPG, WebP and EPS (EPS converted automatically)
+- Privacy: projects are files on the user's disk; nothing is uploaded unless the user picks a cloud folder
+- Not supported yet: real-time co-editing with other people
+- Repository: https://github.com/MatilyLabs/TexOwl
+
+## Documentation
+
+- [README](https://github.com/MatilyLabs/TexOwl/blob/main/README.md): features, downloads, comparison with Overleaf, TeXstudio and VS Code, FAQ
+- [Releases](https://github.com/MatilyLabs/TexOwl/releases): installers for Windows, macOS and Linux
+- [License](https://github.com/MatilyLabs/TexOwl/blob/main/LICENSE): GNU AGPL v3, with additional terms in [NOTICE](https://github.com/MatilyLabs/TexOwl/blob/main/NOTICE)
+
+## Common questions
+
+- Free Overleaf alternative: yes, TexOwl is free and open source with the same split editor and PDF view
+- Overleaf offline / Overleaf desktop app: TexOwl is an independent desktop editor that works offline; it is not made by Overleaf
+- Overleaf "compile timed out": the free plan limit is 10 seconds; TexOwl compiles locally with no limit
+- Move a project from Overleaf: download the source .zip in Overleaf, then Create Project > Upload Project in TexOwl
+- Compile a long thesis: no timeout, plus compile-one-chapter and draft mode
+- Compile only one chapter in LaTeX: open the chapter file, then Compile > Current part
+- Compile LaTeX without images / faster: Compile > Draft compile (figures become empty boxes of the same size)
+- Free GitHub and Dropbox sync for LaTeX: yes, GitHub import and cloud-folder sync are free
+- Compared with TeXstudio: both free and offline; TexOwl has an Overleaf-style project dashboard, Overleaf/GitHub import, history and cloud-folder sync
+- Real-time collaboration: not yet; Overleaf is better for live co-editing

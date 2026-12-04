@@ -1,0 +1,47 @@
+\documentclass[12pt]{report}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath, amssymb, amsthm}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage[margin=1in]{geometry}
+\usepackage{setspace}
+\usepackage{natbib}
+
+\doublespacing
+
+\title{Thesis Title}
+\author{Your Name}
+\date{\today}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Your thesis abstract goes here.
+\end{abstract}
+
+\tableofcontents
+\listoffigures
+\listoftables
+
+\chapter{Introduction}
+\input{chapters/introduction}
+
+\chapter{Literature Review}
+% \input{chapters/literature}
+
+\chapter{Methodology}
+% \input{chapters/methodology}
+
+\chapter{Results}
+% \input{chapters/results}
+
+\chapter{Conclusion}
+% \input{chapters/conclusion}
+
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}

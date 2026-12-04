@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TexOwl</title>
+<style>
+  :root { color-scheme: light dark; --bg: #F6F6F8; --ink: #17171E; --muted: #5E5E6E; --card: #FFFFFF; --line: #E2E2EA; --accent: #4F5FE3; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0F0F14; --ink: #ECECF2; --muted: #9A9AAE; --card: #15151B; --line: #262631; --accent: #5B6CF0; }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { display: grid; place-items: center; background: var(--bg); color: var(--ink);
+         font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; user-select: none; }
+  .wrap { display: flex; flex-direction: column; align-items: center; gap: 18px; max-width: 560px; padding: 24px; text-align: center; }
+  .mark { width: 88px; height: 88px; animation: breathe 2.4s ease-in-out infinite; }
+  @keyframes breathe { 50% { transform: scale(1.04); opacity: .9; } }
+  .eye { animation: blink 4.5s infinite; transform-origin: center; transform-box: fill-box; }
+  @keyframes blink { 0%, 92%, 100% { transform: scaleY(1); } 95% { transform: scaleY(.1); } }
+  h1 { margin: 0; font-size: 20px; font-weight: 650; }
+  p { margin: 0; color: var(--muted); }
+  .bar { width: 180px; height: 3px; border-radius: 3px; background: var(--line); overflow: hidden; }
+  .bar::after { content: ""; display: block; width: 40%; height: 100%; background: var(--accent); border-radius: 3px; animation: slide 1.2s ease-in-out infinite; }
+  @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+  .error { display: none; width: 100%; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; }
+  .error code { display: block; margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: var(--bg); font: 12px/1.4 ui-monospace, Consolas, monospace; word-break: break-all; user-select: text; }
+  body.failed .bar, body.failed #status { display: none; }
+  body.failed .error { display: block; }
+  body.failed .mark { animation: none; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <svg class="mark" viewBox="0 0 64 64" role="img" aria-label="TexOwl">
+      <rect width="64" height="64" rx="14" fill="#0C1B26"/>
+      <g transform="translate(4 9.6) scale(.0875)">
+        <path fill="#EAF2F6" d="M182 52h-25c-44 0-68 27-68 74v48c0 32-12 47-42 56l-17 5v42l17 5c30 9 42 24 42 56v48c0 47 24 74 68 74h25v-50h-15c-18 0-27-10-27-31v-50c0-35-14-59-43-73 29-14 43-38 43-73v-50c0-21 9-31 27-31h15V52Z"/>
+        <path fill="#EAF2F6" d="M458 52h25c44 0 68 27 68 74v48c0 32 12 47 42 56l17 5v42l-17 5c-30 9-42 24-42 56v48c0 47-24 74-68 74h-25v-50h15c18 0 27-10 27-31v-50c0-35 14-59 43-73-29-14-43-38-43-73v-50c0-21-9-31-27-31h-15V52Z"/>
+        <g class="eye"><circle cx="247" cy="232" r="37" fill="none" stroke="#2FBFA0" stroke-width="16"/><circle cx="247" cy="232" r="13" fill="#EAF2F6"/></g>
+        <g class="eye"><circle cx="393" cy="232" r="37" fill="none" stroke="#2FBFA0" stroke-width="16"/><circle cx="393" cy="232" r="13" fill="#EAF2F6"/></g>
+        <path d="M320 279h34l-34 60-34-60h34Z" fill="#E3C57E"/>
+      </g>
+    </svg>
+    <h1>TexOwl</h1>
+    <p id="status">Starting the editor…</p>
+    <div class="bar" aria-hidden="true"></div>
+    <div class="error" role="alert">
+      <strong id="error-title">TexOwl could not start.</strong>
+      <p style="margin-top:6px">Please close TexOwl and open it again. If it keeps happening, open an issue at github.com/MatilyLabs/TexOwl and attach this log file:</p>
+      <code id="error-log"></code>
+    </div>
+  </div>
+  <script>
+    window.texowlStartupError = function (info) {
+      document.getElementById('error-title').textContent = (info && info.message) || 'TexOwl could not start.';
+      document.getElementById('error-log').textContent = (info && info.log) || '';
+      document.body.classList.add('failed');
+    };
+  </script>
+</body>
+</html>

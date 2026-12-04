@@ -1,0 +1,463 @@
+import fs from 'fs';
+import { EventEmitter } from 'events';
+import path from 'path';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
+import {
+  historyTempDir,
+  projectPath,
+  repositoryPath,
+} from '../config/paths.js';
+import { validateRelativePath } from '../security/filePolicy.js';
+import { getObjectStore, getObjectStoreStatus } from './objectStore.js';
+
+const execFileAsync = promisify(execFile);
+
+/**
+ * 'changed' (projectId): a project file was written; a checkpoint is scheduled.
+ * 'checkpoint' (projectId, revision): a new history revision was committed.
+ * Listeners (cloud folder sync) must never throw.
+ */
+export const historyEvents = new EventEmitter();
+historyEvents.setMaxListeners(20);
+const GIT = process.env.GIT_EXECUTABLE || 'git';
+const HISTORY_AUTHOR_NAME = process.env.TEXOWL_HISTORY_AUTHOR_NAME || 'TexOwl History';
+const HISTORY_AUTHOR_EMAIL = process.env.TEXOWL_HISTORY_AUTHOR_EMAIL || 'history@texowl.local';
+const AUTOSAVE_IDLE_MS = Math.max(5_000, Number(process.env.TEXOWL_HISTORY_IDLE_MS) || 45_000);
+const AUTOSAVE_MAX_MS = Math.max(AUTOSAVE_IDLE_MS, Number(process.env.TEXOWL_HISTORY_MAX_MS) || 300_000);
+const BACKUP_DELAY_MS = Math.max(5_000, Number(process.env.TEXOWL_BACKUP_DELAY_MS) || 300_000);
+const MAX_GIT_OUTPUT = 16 * 1024 * 1024;
+
+const queues = new Map();
+const checkpointTimers = new Map();
+const backupTimers = new Map();
+const generations = new Map();
+
+// History is kept with Git. TexOwl works without it (no history then), so a
+// computer without Git can still create and edit projects.
+let gitCheck = null;
+export function historyAvailable() {
+  gitCheck ||= execFileAsync(GIT, ['--version'], { windowsHide: true }).then(() => true, () => false);
+  return gitCheck;
+}
+
+function historyUnavailable() {
+  return Object.assign(new Error(
+    'Project history needs Git, which was not found on this computer. '
+    + 'Install Git from https://git-scm.com and restart TexOwl. Your projects work normally without it.',
+  ), { status: 503, code: 'HISTORY_UNAVAILABLE' });
+}
+
+function enqueue(projectId, operation) {
+  const previous = queues.get(projectId) || Promise.resolve();
+  const current = previous.catch(() => {}).then(operation);
+  queues.set(projectId, current);
+  current.finally(() => {
+    if (queues.get(projectId) === current) queues.delete(projectId);
+  }).catch(() => {});
+  return current;
+}
+
+function gitArgs(projectId, args, { workTree = true } = {}) {
+  const base = [`--git-dir=${repositoryPath(projectId)}`];
+  if (workTree) base.push(`--work-tree=${projectPath(projectId)}`);
+  return [...base, ...args];
+}
+
+async function runGit(projectId, args, options = {}) {
+  const result = await execFileAsync(GIT, gitArgs(projectId, args, options), {
+    windowsHide: true,
+    encoding: options.encoding || 'utf8',
+    maxBuffer: options.maxBuffer || MAX_GIT_OUTPUT,
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: HISTORY_AUTHOR_NAME,
+      GIT_AUTHOR_EMAIL: HISTORY_AUTHOR_EMAIL,
+      GIT_COMMITTER_NAME: HISTORY_AUTHOR_NAME,
+      GIT_COMMITTER_EMAIL: HISTORY_AUTHOR_EMAIL,
+    },
+  });
+  return result.stdout;
+}
+
+async function hasHead(projectId) {
+  try {
+    await runGit(projectId, ['rev-parse', '--verify', 'HEAD'], { workTree: false });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function stagedChangesExist(projectId) {
+  try {
+    await runGit(projectId, ['diff', '--cached', '--quiet', '--exit-code']);
+    return false;
+  } catch (error) {
+    if (error.code === 1) return true;
+    throw error;
+  }
+}
+
+function cleanText(value, fallback, maxLength = 120) {
+  const result = String(value || '').replace(/[\x00-\x1f\x7f]+/g, ' ').trim();
+  return (result || fallback).slice(0, maxLength);
+}
+
+async function ensureRepositoryInternal(projectId) {
+  if (!(await historyAvailable())) throw historyUnavailable();
+  const sourceDir = projectPath(projectId);
+  if (!fs.existsSync(sourceDir)) {
+    const error = new Error('Project source directory is missing');
+    error.status = 404;
+    throw error;
+  }
+
+  const repoDir = repositoryPath(projectId);
+  if (!fs.existsSync(path.join(repoDir, 'HEAD'))) {
+    fs.mkdirSync(path.dirname(repoDir), { recursive: true });
+    await execFileAsync(GIT, ['init', '--bare', repoDir], {
+      windowsHide: true,
+      encoding: 'utf8',
+      maxBuffer: MAX_GIT_OUTPUT,
+    });
+    await runGit(projectId, ['symbolic-ref', 'HEAD', 'refs/heads/main'], { workTree: false });
+    await runGit(projectId, ['config', 'user.name', HISTORY_AUTHOR_NAME], { workTree: false });
+    await runGit(projectId, ['config', 'user.email', HISTORY_AUTHOR_EMAIL], { workTree: false });
+    await runGit(projectId, ['config', 'receive.denyCurrentBranch', 'ignore'], { workTree: false });
+  }
+
+  // TexOwl restores the exact repository bytes on every platform. Inherit no
+  // machine-global line-ending conversion (especially core.autocrlf on Windows).
+  await runGit(projectId, ['config', 'core.autocrlf', 'false'], { workTree: false });
+  await runGit(projectId, ['config', 'core.eol', 'lf'], { workTree: false });
+
+  if (!(await hasHead(projectId))) {
+    await checkpointInternal(projectId, {
+      trigger: 'project-created',
+      message: 'Project created',
+      allowEmpty: true,
+      skipEnsure: true,
+    });
+  }
+  return repoDir;
+}
+
+async function checkpointInternal(projectId, options = {}) {
+  if (!options.skipEnsure) await ensureRepositoryInternal(projectId);
+  await runGit(projectId, ['add', '--all', '--', '.']);
+  const changed = await stagedChangesExist(projectId);
+  if (!changed && !options.allowEmpty) {
+    return (await runGit(projectId, ['rev-parse', 'HEAD'], { workTree: false })).trim();
+  }
+
+  const trigger = cleanText(options.trigger, 'manual', 40).toLowerCase();
+  const label = options.label ? cleanText(options.label, '', 100) : '';
+  const subject = cleanText(options.message, label ? `Version: ${label}` : 'TexOwl checkpoint');
+  const metadata = [`TexOwl-Trigger: ${trigger}`];
+  if (label) metadata.push(`TexOwl-Label: ${label}`);
+  const args = ['commit', '--no-gpg-sign', '-m', subject, '-m', metadata.join('\n')];
+  if (!changed) args.push('--allow-empty');
+  await runGit(projectId, args);
+  const revision = (await runGit(projectId, ['rev-parse', 'HEAD'], { workTree: false })).trim();
+  scheduleRepositoryBackup(projectId);
+  historyEvents.emit('checkpoint', projectId, revision);
+  return revision;
+}
+
+/** Set up the project's history; does nothing when Git is missing. */
+export async function ensureProjectHistory(projectId) {
+  if (!(await historyAvailable())) return null;
+  return enqueue(projectId, () => ensureRepositoryInternal(projectId));
+}
+
+/** Save a checkpoint; returns null (no history) when Git is missing. */
+export async function checkpointProject(projectId, options = {}) {
+  if (!(await historyAvailable())) return null;
+  return enqueue(projectId, () => checkpointInternal(projectId, options));
+}
+
+function clearCheckpointTimers(projectId) {
+  const timers = checkpointTimers.get(projectId);
+  if (!timers) return;
+  clearTimeout(timers.idle);
+  clearTimeout(timers.maximum);
+  checkpointTimers.delete(projectId);
+}
+
+export function scheduleProjectCheckpoint(projectId, options = {}) {
+  historyEvents.emit('changed', projectId);
+  const existing = checkpointTimers.get(projectId);
+  if (existing) clearTimeout(existing.idle);
+
+  const run = () => {
+    clearCheckpointTimers(projectId);
+    checkpointProject(projectId, {
+      trigger: options.trigger || 'autosave',
+      message: options.message || 'Automatic checkpoint',
+    }).catch((error) => console.error('[history checkpoint]', error.message));
+  };
+  const idle = setTimeout(run, AUTOSAVE_IDLE_MS);
+  idle.unref?.();
+  const maximum = existing?.maximum || setTimeout(run, AUTOSAVE_MAX_MS);
+  maximum.unref?.();
+  checkpointTimers.set(projectId, { idle, maximum });
+}
+
+export async function flushProjectCheckpoint(projectId, options = {}) {
+  clearCheckpointTimers(projectId);
+  return checkpointProject(projectId, options);
+}
+
+function parseMetadata(body) {
+  return {
+    trigger: body.match(/^TexOwl-Trigger:\s*(.+)$/mi)?.[1]?.trim() || 'external',
+    label: body.match(/^TexOwl-Label:\s*(.+)$/mi)?.[1]?.trim() || null,
+  };
+}
+
+function parseChangedFiles(output) {
+  return output.trim().split(/\r?\n/).filter(Boolean).map((line) => {
+    const fields = line.split('\t');
+    const status = fields[0];
+    if (status.startsWith('R') || status.startsWith('C')) {
+      return { status: status[0], previousPath: fields[1], path: fields[2] };
+    }
+    return { status: status[0], path: fields[1] };
+  });
+}
+
+async function resolveRevision(projectId, revision) {
+  if (!/^[a-f0-9]{7,64}$/i.test(String(revision || ''))) {
+    const error = new Error('Invalid history revision');
+    error.status = 400;
+    throw error;
+  }
+  try {
+    return (await runGit(projectId, ['rev-parse', '--verify', `${revision}^{commit}`], { workTree: false })).trim();
+  } catch {
+    const error = new Error('History revision not found');
+    error.status = 404;
+    throw error;
+  }
+}
+
+async function revisionDetailsInternal(projectId, revision) {
+  const hash = await resolveRevision(projectId, revision);
+  const raw = await runGit(projectId, ['show', '-s', '--format=%H%x00%P%x00%aI%x00%s%x00%b', hash], { workTree: false });
+  const [id, parents, createdAt, message, body = ''] = raw.replace(/\r?\n$/, '').split('\0');
+  const changed = parseChangedFiles(await runGit(
+    projectId,
+    ['diff-tree', '--root', '--no-commit-id', '--name-status', '-r', '-M', hash],
+    { workTree: false },
+  ));
+  return {
+    id,
+    shortId: id.slice(0, 8),
+    parentId: parents.split(' ')[0] || null,
+    createdAt,
+    message,
+    ...parseMetadata(body),
+    changedFiles: changed,
+  };
+}
+
+export function listProjectHistory(projectId, { limit = 50 } = {}) {
+  return enqueue(projectId, async () => {
+    await ensureRepositoryInternal(projectId);
+    const count = Math.min(100, Math.max(1, Number(limit) || 50));
+    const hashes = (await runGit(projectId, ['rev-list', `--max-count=${count}`, 'HEAD'], { workTree: false }))
+      .trim().split(/\r?\n/).filter(Boolean);
+    const revisions = [];
+    for (const hash of hashes) revisions.push(await revisionDetailsInternal(projectId, hash));
+    return revisions;
+  });
+}
+
+export function getProjectRevision(projectId, revision) {
+  return enqueue(projectId, async () => {
+    await ensureRepositoryInternal(projectId);
+    return revisionDetailsInternal(projectId, revision);
+  });
+}
+
+export function getProjectHistoryState(projectId) {
+  return enqueue(projectId, async () => {
+    await ensureRepositoryInternal(projectId);
+    const head = (await runGit(projectId, ['rev-parse', 'HEAD'], { workTree: false })).trim();
+    return {
+      head,
+      generation: generations.get(projectId) || 0,
+      objectStore: getObjectStoreStatus(),
+    };
+  });
+}
+
+export function getRevisionFile(projectId, revision, relativePath) {
+  return enqueue(projectId, async () => {
+    await ensureRepositoryInternal(projectId);
+    const validation = validateRelativePath(relativePath, { kind: 'file', requireAllowedExtension: false });
+    if (!validation.ok) {
+      const error = new Error(validation.error || 'Invalid file path');
+      error.status = 400;
+      throw error;
+    }
+    const hash = await resolveRevision(projectId, revision);
+    try {
+      return await runGit(projectId, ['show', `${hash}:${validation.path}`], { maxBuffer: 4 * 1024 * 1024 });
+    } catch {
+      const error = new Error('File does not exist in this version');
+      error.status = 404;
+      throw error;
+    }
+  });
+}
+
+export function getRevisionDiff(projectId, revision, relativePath = null) {
+  return enqueue(projectId, async () => {
+    await ensureRepositoryInternal(projectId);
+    const hash = await resolveRevision(projectId, revision);
+    const args = ['diff', '--no-ext-diff', '--unified=3', hash, 'HEAD'];
+    if (relativePath) {
+      const validation = validateRelativePath(relativePath, { kind: 'file', requireAllowedExtension: false });
+      if (!validation.ok) {
+        const error = new Error(validation.error || 'Invalid file path');
+        error.status = 400;
+        throw error;
+      }
+      args.push('--', validation.path);
+    }
+    const patch = await runGit(projectId, args, { maxBuffer: 2 * 1024 * 1024 });
+    return { patch: patch.slice(0, 512 * 1024), truncated: patch.length > 512 * 1024 };
+  });
+}
+
+export function createRevisionArchive(projectId, revision) {
+  return enqueue(projectId, async () => {
+    await ensureRepositoryInternal(projectId);
+    const hash = await resolveRevision(projectId, revision);
+    const target = path.join(historyTempDir, `${projectId}-${hash.slice(0, 12)}-${Date.now()}.zip`);
+    await runGit(projectId, ['archive', '--format=zip', `--output=${target}`, hash], { workTree: false });
+    return target;
+  });
+}
+
+export function restoreProjectRevision(projectId, revision, relativePath = null) {
+  return enqueue(projectId, async () => {
+    await ensureRepositoryInternal(projectId);
+    const hash = await resolveRevision(projectId, revision);
+    const safetyRevision = await checkpointInternal(projectId, {
+      trigger: 'pre-restore',
+      message: `Safety checkpoint before restoring ${hash.slice(0, 8)}`,
+      allowEmpty: true,
+      skipEnsure: true,
+    });
+
+    if (relativePath) {
+      const validation = validateRelativePath(relativePath, { kind: 'file', requireAllowedExtension: false });
+      if (!validation.ok) {
+        const error = new Error(validation.error || 'Invalid file path');
+        error.status = 400;
+        throw error;
+      }
+      try {
+        await runGit(projectId, ['checkout', hash, '--', validation.path]);
+      } catch {
+        const error = new Error('That file does not exist in the selected version');
+        error.status = 404;
+        throw error;
+      }
+    } else {
+      await runGit(projectId, ['read-tree', '--reset', '-u', hash]);
+    }
+
+    const restoredRevision = await checkpointInternal(projectId, {
+      trigger: relativePath ? 'file-restored' : 'project-restored',
+      message: relativePath
+        ? `Restore ${relativePath} from ${hash.slice(0, 8)}`
+        : `Restore project from ${hash.slice(0, 8)}`,
+      skipEnsure: true,
+    });
+    const generation = (generations.get(projectId) || 0) + 1;
+    generations.set(projectId, generation);
+    return { restoredRevision, safetyRevision, generation };
+  });
+}
+
+export function getProjectGeneration(projectId) {
+  return generations.get(projectId) || 0;
+}
+
+export function scheduleRepositoryBackup(projectId) {
+  if (backupTimers.has(projectId)) clearTimeout(backupTimers.get(projectId));
+  const timer = setTimeout(() => {
+    backupTimers.delete(projectId);
+    backupProjectRepository(projectId).catch((error) => console.error('[history backup]', error.message));
+  }, BACKUP_DELAY_MS);
+  timer.unref?.();
+  backupTimers.set(projectId, timer);
+}
+
+export async function backupProjectRepository(projectId) {
+  if (!(await historyAvailable())) return null;
+  return enqueue(projectId, async () => {
+    await ensureRepositoryInternal(projectId);
+    const head = (await runGit(projectId, ['rev-parse', 'HEAD'], { workTree: false })).trim();
+    const temporary = path.join(historyTempDir, `${projectId}-${process.pid}-${Date.now()}.bundle`);
+    try {
+      await runGit(projectId, ['bundle', 'create', temporary, '--all'], { workTree: false });
+      const store = getObjectStore();
+      const key = `repositories/${projectId}/latest.bundle`;
+      const result = await store.putFile(key, temporary);
+      await store.putJson(`repositories/${projectId}/latest.json`, {
+        format: 'texowl-git-bundle-v1',
+        projectId,
+        head,
+        createdAt: new Date().toISOString(),
+        size: result.size,
+      });
+      return { ...result, head };
+    } finally {
+      fs.rmSync(temporary, { force: true });
+    }
+  });
+}
+
+/**
+ * Write the project's full history as one Git bundle file (restore with
+ * `git clone history.bundle`). Written to a temporary name first, then
+ * renamed, so a cloud sync client never uploads a half-written bundle.
+ * @returns {Promise<string>} the HEAD revision in the bundle
+ */
+export function writeHistoryBundle(projectId, destination) {
+  return enqueue(projectId, async () => {
+    await ensureRepositoryInternal(projectId);
+    const head = (await runGit(projectId, ['rev-parse', 'HEAD'], { workTree: false })).trim();
+    const temporary = path.join(historyTempDir, `${projectId}-${process.pid}-${Date.now()}-sync.bundle`);
+    fs.mkdirSync(historyTempDir, { recursive: true });
+    try {
+      await runGit(projectId, ['bundle', 'create', temporary, '--all'], { workTree: false });
+      const partial = `${destination}.partial`;
+      fs.copyFileSync(temporary, partial);
+      fs.renameSync(partial, destination);
+      return head;
+    } finally {
+      fs.rmSync(temporary, { force: true });
+    }
+  });
+}
+
+export async function removeProjectHistory(projectId) {
+  clearCheckpointTimers(projectId);
+  if (backupTimers.has(projectId)) clearTimeout(backupTimers.get(projectId));
+  backupTimers.delete(projectId);
+  generations.delete(projectId);
+  await enqueue(projectId, async () => {
+    fs.rmSync(repositoryPath(projectId), { recursive: true, force: true });
+    const store = getObjectStore();
+    await Promise.all([
+      store.deleteObject(`repositories/${projectId}/latest.bundle`),
+      store.deleteObject(`repositories/${projectId}/latest.json`),
+    ]);
+  });
+}

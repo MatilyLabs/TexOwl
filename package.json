@@ -1,0 +1,41 @@
+{
+  "name": "texowl",
+  "version": "0.3.0",
+  "private": true,
+  "type": "module",
+  "description": "TexOwl is a free, open-source, offline LaTeX editor: an Overleaf alternative that compiles on your own computer.",
+  "license": "AGPL-3.0-only",
+  "scripts": {
+    "setup": "npm --prefix backend install && npm --prefix frontend install && npm --prefix frontend run build && npm --prefix backend run doctor -- --fix",
+    "start": "npm --prefix backend run start",
+    "dev:backend": "npm --prefix backend run dev",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "build": "npm --prefix frontend run build",
+    "doctor": "npm --prefix backend run doctor",
+    "install-tex": "npm --prefix backend run install-tex",
+    "test": "npm --prefix backend test",
+    "desktop:stage": "node scripts/desktop/stage.mjs",
+    "desktop:dev": "node scripts/desktop/stage.mjs && tauri build --debug --bundles nsis",
+    "desktop:build": "node scripts/desktop/stage.mjs && tauri build",
+    "tauri": "tauri"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "homepage": "https://github.com/MatilyLabs/TexOwl#readme",
+  "keywords": [
+    "latex",
+    "latex-editor",
+    "overleaf-alternative",
+    "offline",
+    "desktop-app",
+    "pdf-preview",
+    "synctex",
+    "latexmk",
+    "thesis"
+  ],
+  "author": "Ripon Chandra Malo and Matily (https://matily.org)",
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0"
+  }
+}

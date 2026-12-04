@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TexOwl — LaTeX Editor</title>
+    <meta name="application-name" content="TexOwl" />
+    <meta name="description" content="TexOwl — the smarter TeX workspace." />
+    <script>
+      // Apply the persisted theme before first paint (default: dark).
+      try {
+        var s = JSON.parse(localStorage.getItem('texowl-settings'));
+        if (s && s.state && s.state.theme === 'light') {
+          document.documentElement.classList.add('light');
+        }
+      } catch (e) { /* default dark */ }
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>

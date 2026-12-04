@@ -1,0 +1,79 @@
+# ---------------------------------------------------------------------------
+# Private / internal material: never published from this repository.
+# (Kept in the private development repo only.)
+# ---------------------------------------------------------------------------
+.projectmem/
+.claude/
+CLAUDE.md
+AGENTS.md
+.cursor/
+.codex/
+design/
+docs/internal/
+docs/database-plan.md
+plan.md
+*plan*.md
+!PLAN_TEMPLATE.md
+*CONFIDENTIAL*
+*.confidential.*
+landing/concepts/
+website/
+**/landing-concepts.html
+notes/
+scratch/
+
+# Signing material: certificates and keys live in CI secrets, never in git
+*.p12
+*.pfx
+*.cer
+*.mobileprovision
+*.keystore
+*.pem
+*.key
+*.provisionprofile
+signing/
+.env
+.env.*
+!.env.example
+
+# Dependencies
+node_modules/
+.npm
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Build output
+dist/
+build/
+src-tauri/target/
+src-tauri/binaries/
+*.dmg
+*.msi
+*.AppImage
+
+# User data, databases, test data
+*.sqlite
+*.sqlite3
+*.db
+backend/data/
+data/
+data-test/
+data-test-location/
+uploads/
+tmp/
+*.log
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.suo
+*.sw?
+
+# Desktop build (Tauri)
+src-tauri/gen/
+src-tauri/release-signing-windows.json
+src-tauri/release-updater.json

@@ -1,0 +1,157 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ============================================================
+   TexOwl design tokens: "Mercury Dusk"
+   Default (night): soft charcoal with a faint violet cast.
+   Light:           cool white surfaces, same periwinkle accent.
+   Accent:          periwinkle #5B6CF0 at night, #4F5FE3 in light.
+                    Solid accent fills mark only the selected file
+                    and the primary action.
+   Code colors live in Editor/extensions/editorTheme.js
+   ("Dusk Contrast"); keep the two files in sync.
+   Values are RGB triplets so Tailwind alpha modifiers work
+   (e.g. bg-accent/10).
+   ============================================================ */
+:root {
+  --chrome: 21 21 27;        /* #15151B  top bars, menus        */
+  --rail: 17 17 22;          /* #111116  icon rail, app ground  */
+  --panel: 21 21 27;         /* #15151B  file tree, cards       */
+  --surface: 24 24 31;       /* #18181F  editor ground          */
+  --line: 38 38 47;          /* #26262F  borders, dividers      */
+  --sel: 34 34 44;           /* #22222C  hover / neutral lift   */
+  --ink: 236 236 241;        /* #ECECF1  primary text           */
+  --muted: 138 138 152;      /* #8A8A98  secondary text         */
+  --accent: 91 108 240;      /* #5B6CF0  periwinkle             */
+  --accent-ink: 255 255 255; /* #FFFFFF  text on accent         */
+  --accent-hi: 112 127 245;  /* #707FF5  accent hover           */
+  --well: 13 13 17;          /* #0D0D11  PDF well               */
+  --good: 76 195 138;        /* #4CC38A                          */
+  --danger: 255 123 114;     /* #FF7B72                          */
+  --warn: 227 179 65;        /* #E3B341                          */
+  /* File-type icon colors (Common/FileIcon.jsx), matched to Dusk Contrast */
+  --ft-tex: 142 155 255;     /* #8E9BFF */
+  --ft-main: 227 197 126;    /* #E3C57E  owl gold for the main file */
+  --ft-bib: 255 166 87;      /* #FFA657 */
+  --ft-pdf: 255 123 114;     /* #FF7B72 */
+  --ft-img: 121 192 255;     /* #79C0FF */
+  --ft-md: 210 168 255;      /* #D2A8FF */
+  --ft-sty: 126 231 135;     /* #7EE787 */
+  --ft-gen: 138 138 152;     /* #8A8A98 */
+  --ft-folder: 124 134 176;  /* #7C86B0 */
+  color-scheme: dark;
+}
+
+html.light {
+  --chrome: 241 241 245;     /* #F1F1F5 */
+  --rail: 234 234 240;       /* #EAEAF0 */
+  --panel: 246 246 248;      /* #F6F6F8 */
+  --surface: 255 255 255;    /* #FFFFFF */
+  --line: 227 227 234;       /* #E3E3EA */
+  --sel: 233 233 240;        /* #E9E9F0 */
+  --ink: 23 23 30;           /* #17171E */
+  --muted: 108 108 122;      /* #6C6C7A */
+  --accent: 79 95 227;       /* #4F5FE3 */
+  --accent-ink: 255 255 255; /* #FFFFFF */
+  --accent-hi: 68 83 214;    /* #4453D6 */
+  --well: 233 233 238;       /* #E9E9EE */
+  --good: 31 157 99;         /* #1F9D63 */
+  --danger: 207 34 46;       /* #CF222E */
+  --warn: 154 103 0;         /* #9A6700 */
+  --ft-tex: 79 95 227;       /* #4F5FE3 */
+  --ft-main: 154 103 0;      /* #9A6700 */
+  --ft-bib: 194 98 10;       /* #C2620A */
+  --ft-pdf: 207 34 46;       /* #CF222E */
+  --ft-img: 9 105 218;       /* #0969DA */
+  --ft-md: 130 80 223;       /* #8250DF */
+  --ft-sty: 26 127 55;       /* #1A7F37 */
+  --ft-gen: 108 108 122;     /* #6C6C7A */
+  --ft-folder: 108 118 166;  /* #6C76A6 */
+  color-scheme: light;
+}
+
+html, body, #root {
+  height: 100%;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background: rgb(var(--surface));
+  color: rgb(var(--ink));
+  font-family: "Inter", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Slim, theme-aware scrollbars everywhere */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgb(var(--line)) transparent;
+}
+*::-webkit-scrollbar { width: 9px; height: 9px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb {
+  background: rgb(var(--line));
+  border-radius: 6px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+*::-webkit-scrollbar-thumb:hover { background-color: rgb(var(--muted)); }
+
+::selection {
+  background: rgb(var(--accent) / 0.30);
+}
+
+/* PDF.js text layer — absolutely positioned transparent overlay for selecting text on double-click */
+.pdf-text-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  overflow: hidden;
+  opacity: 1; /* Keep the actual selection highlights visible */
+  line-height: 1.0;
+  pointer-events: none;
+}
+
+.pdf-text-layer span,
+.pdf-text-layer br {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+  pointer-events: all;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.pdf-text-layer ::selection {
+  background: rgb(var(--accent) / 0.35);
+  color: transparent;
+}
+
+/* File-type icons: the glyph is cut out in the row's background color.
+   On the solid selected row (tree focused) the icon turns white and the
+   cut-out takes the accent, so it reads as a white page on violet. */
+.file-icon { --file-icon-knock: rgb(var(--panel)); }
+.file-tree:focus-within .file-row-active .file-icon {
+  color: rgb(var(--accent-ink)) !important;
+  --file-icon-knock: rgb(var(--accent));
+}
+
+/* Split-pane drag handle */
+.split-handle {
+  width: 5px;
+  cursor: col-resize;
+  flex-shrink: 0;
+  background: rgb(var(--line));
+  transition: background-color 120ms ease;
+}
+.split-handle:hover,
+.split-handle.dragging {
+  background: rgb(var(--accent));
+}

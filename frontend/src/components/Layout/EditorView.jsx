@@ -1,0 +1,743 @@
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { useParams } from 'react-router-dom';
+import SplitPane from './SplitPane.jsx';
+import Sidebar from './Sidebar.jsx';
+import LatexEditor from '../Editor/LatexEditor.jsx';
+import EditorToolbar from '../Editor/EditorToolbar.jsx';
+import PdfViewer from '../Preview/PdfViewer.jsx';
+import CompilationLog from '../Preview/CompilationLog.jsx';
+import MissingPackagesCard from '../Preview/MissingPackagesCard.jsx';
+import api from '../../services/api.js';
+import { Menu, FileCode, Search, History, Settings, X } from 'lucide-react';
+import ProjectSettingsModal from '../Projects/ProjectSettingsModal.jsx';
+import { useSettingsStore } from '../../store/settingsStore.js';
+import { useDialog } from '../Common/DialogProvider.jsx';
+import HistoryPanel from '../History/HistoryPanel.jsx';
+
+const IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp'];
+const PDF_EXTS = ['.pdf'];
+
+function getFileType(filePath) {
+  if (!filePath) return 'text';
+  const ext = filePath.slice(filePath.lastIndexOf('.')).toLowerCase();
+  if (IMAGE_EXTS.includes(ext)) return 'image';
+  if (PDF_EXTS.includes(ext)) return 'pdf';
+  if (ext === '.eps') return 'eps'; // browsers cannot draw PostScript
+  return 'text';
+}
+
+export default function EditorView() {
+  const { id } = useParams();
+  const dialog = useDialog();
+  const [project, setProject] = useState(null);
+  const [showProjectSettings, setShowProjectSettings] = useState(false);
+  const [openTabs, setOpenTabs] = useState([]);
+  const { autoCompile } = useSettingsStore();
+  const [activeFile, setActiveFile] = useState('main.tex');
+  const [content, setContent] = useState('');
+  const [fileSrc, setFileSrc] = useState(null); // for image/pdf src URL
+  const [loading, setLoading] = useState(true);
+  const [isSidebarOpen, setIsSidebarOpen] = useState(true);
+  const [sidebarMode, setSidebarMode] = useState('source');
+  const [projectContentVersion, setProjectContentVersion] = useState(0);
+  const [workspaceMode, setWorkspaceMode] = useState(() => {
+    const saved = localStorage.getItem('texowl-workspace-layout');
+    return ['split', 'source', 'pdf'].includes(saved) ? saved : 'split';
+  });
+  const [focusMode, setFocusMode] = useState(false);
+
+  const [compiling, setCompiling] = useState(false);
+  const compilingRef = useRef(false);
+  const setCompilingSafe = (v) => { compilingRef.current = v; setCompiling(v); };
+  // Starts at 1 so a previously compiled PDF is restored when reopening a
+  // project (the viewer treats a 404 fetch as "nothing yet" gracefully).
+  const [pdfVersion, setPdfVersion] = useState(1);
+  const [compiledFile, setCompiledFile] = useState(null);
+  const [compiledDraft, setCompiledDraft] = useState(false);
+  const [compiledScope, setCompiledScope] = useState(null);
+  const [compileScopeInfo, setCompileScopeInfo] = useState({ scopes: [], reason: null });
+  const [logs, setLogs] = useState([]);
+  // Package files the last compile could not find (see MissingPackagesCard)
+  const [missingFiles, setMissingFiles] = useState([]);
+  const [compileCount, setCompileCount] = useState(0); // remounts the card per compile
+  const [completionIndex, setCompletionIndex] = useState(null);
+
+  const editorApiRef = useRef(null);
+  const pdfViewerRef = useRef(null);
+  const historyGenerationRef = useRef(0);
+
+  const refreshCompletionIndex = useCallback(async () => {
+    try {
+      const res = await api.get(`/projects/${id}/files/completion-index`);
+      setCompletionIndex(res.data.data);
+    } catch (error) {
+      console.error('Failed to load project completions', error);
+    }
+  }, [id]);
+
+  // Track active file rigidly for debouncer
+  const activeFileRef = useRef(activeFile);
+  useEffect(() => {
+    activeFileRef.current = activeFile;
+  }, [activeFile]);
+
+  // Load project metadata (main_file, compiler, name)
+  useEffect(() => {
+    api.get(`/projects/${id}`)
+      .then((res) => {
+        const proj = res.data.data;
+        setProject(proj);
+        const main = proj.main_file || 'main.tex';
+        setActiveFile(main);
+        setOpenTabs([main]);
+      })
+      .catch(() => { /* project list route handles missing projects */ });
+  }, [id]);
+
+  useEffect(() => {
+    api.get(`/projects/${id}/history/state`)
+      .then((res) => { historyGenerationRef.current = res.data.data.generation || 0; })
+      .catch((error) => console.error('Failed to initialize project history', error));
+  }, [id]);
+
+  const refreshCompileScopes = useCallback(async () => {
+    if (!project) return;
+    try {
+      const res = await api.get(`/compile/${id}/scopes`, {
+        params: { file: project.main_file || 'main.tex' },
+      });
+      setCompileScopeInfo(res.data.data || { scopes: [], reason: null });
+    } catch {
+      setCompileScopeInfo({ scopes: [], reason: 'Document parts could not be inspected.' });
+    }
+  }, [id, project]);
+
+  useEffect(() => {
+    refreshCompileScopes();
+  }, [refreshCompileScopes]);
+
+  // Opening a file adds a tab (Overleaf-style)
+  const openFile = (path) => {
+    setOpenTabs((tabs) => (tabs.includes(path) ? tabs : [...tabs, path]));
+    setActiveFile(path);
+  };
+
+  const closeTab = (path, e) => {
+    e?.stopPropagation();
+    setOpenTabs((tabs) => {
+      const next = tabs.filter((t) => t !== path);
+      if (path === activeFile && next.length > 0) {
+        const idx = tabs.indexOf(path);
+        setActiveFile(next[Math.max(0, idx - 1)]);
+      }
+      return next.length > 0 ? next : tabs; // keep at least one tab
+    });
+  };
+
+  // Tree renames/deletes must follow through into tabs + active file
+  const handleFileRenamed = (oldPath, newPath, isFolder) => {
+    const mapPath = (t) => {
+      if (isFolder && t.startsWith(oldPath + '/')) return newPath + t.slice(oldPath.length);
+      return t === oldPath ? newPath : t;
+    };
+    setOpenTabs((tabs) => tabs.map(mapPath));
+    setActiveFile((f) => mapPath(f));
+    if (project && mapPath(project.main_file) !== project.main_file) {
+      // main doc path changed on disk; persist the new one
+      api.put(`/projects/${id}`, { main_file: mapPath(project.main_file) })
+        .then((res) => setProject(res.data.data)).catch(() => {});
+    }
+  };
+
+  const handleFileDeleted = (path, isFolder) => {
+    const gone = (t) => t === path || (isFolder && t.startsWith(path + '/'));
+    setOpenTabs((tabs) => {
+      const next = tabs.filter((t) => !gone(t));
+      if (gone(activeFile)) {
+        setActiveFile(next[0] || project?.main_file || 'main.tex');
+      }
+      return next.length > 0 ? next : [project?.main_file || 'main.tex'];
+    });
+  };
+
+  const handleSetMainFile = async (path) => {
+    try {
+      const res = await api.put(`/projects/${id}`, { main_file: path });
+      setProject(res.data.data);
+    } catch (err) {
+      await dialog.alert({
+        title: 'Main document not changed',
+        message: err.response?.data?.message || 'Failed to set the main document.',
+        tone: 'danger',
+      });
+    }
+  };
+
+  // Auto-save mechanisms
+  const [lastSaved, setLastSaved] = useState(null);
+  const wsRef = useRef(null);
+  const saveTimeoutRef = useRef(null);
+
+  useEffect(() => {
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${protocol}//${window.location.host}/ws`;
+    let disposed = false;
+    let retryTimer = null;
+
+    const connect = () => {
+      if (disposed) return;
+      const ws = new WebSocket(wsUrl);
+      ws.onmessage = (event) => {
+        const data = JSON.parse(event.data);
+        if (data.type === 'saved' && data.path === activeFileRef.current) {
+          if (data.generation != null) historyGenerationRef.current = data.generation;
+          setLastSaved(data.time);
+          autoCompileRef.current?.();
+        }
+        if (data.type === 'stale') {
+          historyGenerationRef.current = data.generation;
+          if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+          saveTimeoutRef.current = null;
+          setProjectContentVersion((version) => version + 1);
+          dialog.alert({
+            title: 'Project restored in another history action',
+            message: 'A pending edit belonged to the previous project version, so TexOwl safely rejected it and reloaded the restored source.',
+          });
+        }
+      };
+      // Reconnect after a backend restart; otherwise autosave dies silently
+      ws.onclose = () => {
+        if (!disposed) retryTimer = setTimeout(connect, 2000);
+      };
+      wsRef.current = ws;
+    };
+    connect();
+
+    const handleWordCountReq = () => {
+      const count = contentRef.current.trim().split(/\s+/).filter(Boolean).length;
+      dialog.alert({
+        title: 'Document word count',
+        message: `${count.toLocaleString()} words in the active file.`,
+      });
+    };
+    window.addEventListener('texowl:request-word-count', handleWordCountReq);
+
+    return () => {
+      disposed = true;
+      clearTimeout(retryTimer);
+      wsRef.current?.close(); // legal in any readyState, incl. CONNECTING
+      window.removeEventListener('texowl:request-word-count', handleWordCountReq);
+    };
+  }, [dialog, id]);
+
+  // Keep latest content readable from stable event handlers
+  const contentRef = useRef(content);
+  useEffect(() => { contentRef.current = content; }, [content]);
+
+  // Auto-compile (Overleaf's "autocompile"): after each autosave lands,
+  // trigger a compile unless one is already running.
+  const autoCompileRef = useRef(null);
+  useEffect(() => {
+    autoCompileRef.current = autoCompile
+      ? () => { if (!compilingRef.current) handleCompile(); }
+      : null;
+  });
+
+  useEffect(() => {
+    if (!project || !activeFile) return;
+    // Cancel any pending debounced save; its content belongs to the file
+    // being left and must not race the incoming one.
+    if (saveTimeoutRef.current) {
+      clearTimeout(saveTimeoutRef.current);
+      saveTimeoutRef.current = null;
+    }
+    const fileType = getFileType(activeFile);
+    setLoading(true);
+    setLastSaved(null);
+    setFileSrc(null); // Reset binary src
+
+    if (fileType === 'text') {
+      api.get(`/projects/${id}/files/${activeFile}`)
+        .then(res => setContent(res.data.data))
+        .catch(err => {
+          console.error(`Failed to load ${activeFile}`, err);
+          setContent('% Error: Could not load file from server.');
+        })
+        .finally(() => setLoading(false));
+    } else {
+      // For image/pdf: build a direct URL to serve from backend
+      setFileSrc(`${api.defaults.baseURL}/projects/${id}/files/${activeFile}`);
+      setLoading(false);
+    }
+  }, [id, activeFile, projectContentVersion, project]);
+
+  const handleContentChange = (newContent) => {
+    setContent(newContent);
+
+    // Capture the target path NOW; by the time the debounce fires the user
+    // may have switched files, and this content must never follow them.
+    const targetPath = activeFileRef.current;
+
+    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+    saveTimeoutRef.current = setTimeout(() => {
+      saveTimeoutRef.current = null;
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({
+          type: 'save',
+          projectId: id,
+          path: targetPath,
+          content: newContent,
+          generation: historyGenerationRef.current,
+        }));
+      }
+    }, 1500);
+  };
+
+  const compileSeq = useRef(0);
+  const handleCompile = async (opts = {}) => {
+    if (compilingRef.current) return; // one in-flight compile per view
+    const seq = ++compileSeq.current;
+    setCompilingSafe(true);
+
+    // Save the buffer first, but only if a TEXT file is active (with an
+    // image/PDF open, `content` still holds the previous text file).
+    const isTextActive = getFileType(activeFile) === 'text';
+    if (isTextActive) {
+      try {
+        await api.put(`/projects/${id}/files/${activeFile}`, { content });
+      } catch (e) { /* autosave likely already caught it */ }
+    }
+
+    try {
+      // Overleaf semantics: always compile the project's MAIN document
+      const res = await api.post('/compile', {
+        projectId: id,
+        file: project?.main_file || undefined,
+        clean: opts.clean || undefined,
+        draft: opts.draft || undefined,
+        scope: opts.scope || undefined,
+      });
+      const {
+        file, success, superseded, timedOut, hasPdf, parsedLog, log, draft,
+        scope, scopeWarnings, missingFiles: missing,
+      } = res.data.data;
+
+      if (superseded) return; // a newer compile is already running
+      setMissingFiles(success ? [] : (missing || []));
+      setCompileCount((n) => n + 1);
+
+      if (hasPdf) {
+        setCompiledFile(file);
+        setCompiledDraft(Boolean(draft));
+        setCompiledScope(scope || null);
+        setPdfVersion(v => v + 1); // triggers binary refetch
+      }
+
+      const partialWarnings = (scopeWarnings || []).map((message) => ({ type: 'warning', message }));
+      if (!success && (!parsedLog || parsedLog.length === 0)) {
+        setLogs([...partialWarnings, {
+          type: 'error',
+          message: timedOut
+            ? 'Compilation timed out and was stopped.'
+            : (log || 'Failed to compile. Run "npm run doctor" in backend/ to check your LaTeX setup.'),
+        }]);
+      } else {
+        setLogs([...partialWarnings, ...(parsedLog || [])]);
+      }
+    } catch (err) {
+      console.error(err);
+      const msg = err.response?.data?.message || 'Compilation request failed. Is the backend running?';
+      setLogs([{ type: 'error', message: msg }]);
+    } finally {
+      if (seq === compileSeq.current) setCompilingSafe(false);
+    }
+  };
+
+  const headerCompileRef = useRef(handleCompile);
+  headerCompileRef.current = handleCompile;
+  useEffect(() => {
+    const toggleSidebar = () => setIsSidebarOpen((current) => !current);
+    const searchEditor = () => editorApiRef.current?.runCommand('search');
+    const openProjectSettings = () => setShowProjectSettings(true);
+    const compileFromMenu = (event) => headerCompileRef.current?.(event.detail || {});
+    const compileShortcut = (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+        event.preventDefault();
+        headerCompileRef.current?.();
+      }
+    };
+    window.addEventListener('texowl:toggle-sidebar', toggleSidebar);
+    window.addEventListener('texowl:search-editor', searchEditor);
+    window.addEventListener('texowl:project-settings', openProjectSettings);
+    window.addEventListener('texowl:compile', compileFromMenu);
+    // Files changed on disk by TexOwl itself (cloud sync import): reload them
+    const filesChanged = () => {
+      if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+      saveTimeoutRef.current = null;
+      setProjectContentVersion((version) => version + 1);
+    };
+    window.addEventListener('texowl:project-files-changed', filesChanged);
+    window.addEventListener('keydown', compileShortcut);
+    return () => {
+      window.removeEventListener('texowl:toggle-sidebar', toggleSidebar);
+      window.removeEventListener('texowl:search-editor', searchEditor);
+      window.removeEventListener('texowl:project-settings', openProjectSettings);
+      window.removeEventListener('texowl:compile', compileFromMenu);
+      window.removeEventListener('texowl:project-files-changed', filesChanged);
+      window.removeEventListener('keydown', compileShortcut);
+    };
+  }, []);
+
+  useEffect(() => {
+    localStorage.setItem('texowl-workspace-layout', workspaceMode);
+  }, [workspaceMode]);
+
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent('texowl:focus-mode-change', { detail: { active: focusMode } }));
+  }, [focusMode]);
+
+  useEffect(() => () => {
+    window.dispatchEvent(new CustomEvent('texowl:focus-mode-change', { detail: { active: false } }));
+  }, []);
+
+  useEffect(() => {
+    const toggleFocusShortcut = (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'm') {
+        event.preventDefault();
+        setFocusMode((current) => !current);
+      }
+    };
+    window.addEventListener('keydown', toggleFocusShortcut);
+    return () => window.removeEventListener('keydown', toggleFocusShortcut);
+  }, []);
+
+  const handleSave = async () => {
+    if (getFileType(activeFile) !== 'text') return;
+    try {
+      await api.put(`/projects/${id}/files/${activeFile}`, { content });
+      setLastSaved(new Date().toISOString());
+      await Promise.all([refreshCompileScopes(), refreshCompletionIndex()]);
+    } catch (err) {
+      await dialog.alert({
+        title: 'Document not saved',
+        message: err.response?.data?.message || 'TexOwl could not save the active document.',
+        tone: 'danger',
+      });
+    }
+  };
+
+  // --- SyncTeX inverse search: double-click in PDF -> source line ---
+  const handleSyncEdit = async ({ page, x, y }) => {
+    try {
+      const res = await api.get(`/projects/${id}/synctex/edit`, { params: { page, x, y } });
+      const { file, line } = res.data.data;
+      if (!file) return; // location resolved to a class/package file
+      if (file === activeFileRef.current) {
+        editorApiRef.current?.scrollToLine(line);
+      } else {
+        pendingJumpLine.current = line;
+        setActiveFile(file);
+      }
+    } catch (err) {
+      // 404 = not compiled yet / no mapping at that spot - silently ignore
+      if (err.response?.status !== 404) console.error('SyncTeX edit failed', err);
+    }
+  };
+
+  // Apply a pending jump once the newly opened file's content is in
+  const pendingJumpLine = useRef(null);
+  useEffect(() => {
+    if (pendingJumpLine.current != null && !loading) {
+      const line = pendingJumpLine.current;
+      pendingJumpLine.current = null;
+      // next tick: let CodeMirror receive the new doc first
+      setTimeout(() => editorApiRef.current?.scrollToLine(line), 50);
+    }
+  }, [loading, content]);
+
+  // --- SyncTeX forward search: cursor line -> PDF position (Ctrl+Alt+J) ---
+  const handleSyncView = async () => {
+    const line = editorApiRef.current?.getCursorLine?.();
+    if (!line) return;
+    try {
+      const res = await api.get(`/projects/${id}/synctex/view`, {
+        params: { file: activeFileRef.current, line },
+      });
+      pdfViewerRef.current?.jumpTo(res.data.data);
+    } catch (err) {
+      if (err.response?.status !== 404) console.error('SyncTeX view failed', err);
+    }
+  };
+  const handleSyncViewRef = useRef(handleSyncView);
+  handleSyncViewRef.current = handleSyncView;
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.ctrlKey && e.altKey && (e.key === 'j' || e.key === 'J')) {
+        e.preventDefault();
+        handleSyncViewRef.current();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const pdfUrl = `${api.defaults.baseURL}/projects/${id}/pdf?v=${pdfVersion}`
+    + (compiledFile ? `&file=${encodeURIComponent(compiledFile)}` : '')
+    + (compiledDraft ? '&draft=1' : '')
+    + (compiledScope ? `&scope=${encodeURIComponent(compiledScope.id)}` : '');
+
+  const currentCompileScope = compileScopeInfo.scopes?.find(
+    (scope) => scope.files?.includes(activeFile),
+  ) || null;
+
+  const handleHistoryRestored = useCallback(async (result) => {
+    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+    saveTimeoutRef.current = null;
+    historyGenerationRef.current = result.generation ?? historyGenerationRef.current;
+
+    const restoredFiles = result.files || [];
+    const preferred = restoredFiles.includes(activeFileRef.current)
+      ? activeFileRef.current
+      : restoredFiles.includes(project?.main_file)
+        ? project.main_file
+        : restoredFiles.find((file) => file.toLowerCase() === 'main.tex')
+          || restoredFiles.find((file) => file.toLowerCase().endsWith('.tex'))
+          || activeFileRef.current;
+    setOpenTabs((tabs) => {
+      const remaining = tabs.filter((file) => restoredFiles.includes(file));
+      return remaining.includes(preferred) ? remaining : [preferred, ...remaining];
+    });
+    setActiveFile(preferred);
+    setProjectContentVersion((version) => version + 1);
+    await Promise.all([refreshCompletionIndex(), refreshCompileScopes()]);
+  }, [project?.main_file, refreshCompletionIndex, refreshCompileScopes]);
+
+  return (
+    <div className="absolute inset-0 flex flex-row bg-surface overflow-hidden">
+
+      {/* 1. Overleaf Collapsible Icon Controller Sidebar */}
+      {!focusMode && <div className="w-14 bg-rail flex flex-col items-center flex-shrink-0 z-20 border-r border-line">
+         <button
+           onClick={() => setIsSidebarOpen(!isSidebarOpen)}
+           className="w-full py-4 mt-2 flex justify-center text-ink hover:bg-chrome transition" title="Menu">
+            <Menu size={20} />
+         </button>
+
+         <div className="w-8 border-b border-line my-2"></div>
+
+         <button onClick={() => { setSidebarMode('source'); setIsSidebarOpen(true); }} className={`w-full py-4 flex justify-center transition border-l-2 ${isSidebarOpen && sidebarMode === 'source' ? 'text-accent bg-chrome border-accent' : 'text-muted border-transparent hover:text-ink hover:bg-chrome'}`} title="Source">
+            <FileCode size={20} />
+         </button>
+         <button onClick={() => editorApiRef.current?.runCommand('search')} className="w-full py-4 flex justify-center text-muted border-l-2 border-transparent hover:text-ink hover:bg-chrome transition" title="Search">
+            <Search size={20} />
+         </button>
+         <button onClick={() => { setSidebarMode('history'); setIsSidebarOpen(true); }} className={`w-full py-4 flex justify-center transition border-l-2 ${isSidebarOpen && sidebarMode === 'history' ? 'text-accent bg-chrome border-accent' : 'text-muted border-transparent hover:text-ink hover:bg-chrome'}`} title="History">
+            <History size={20} />
+         </button>
+
+         <div className="mt-auto"></div>
+
+         <button
+           onClick={() => setShowProjectSettings(true)}
+           className="w-full py-4 mb-2 flex justify-center text-muted hover:text-ink hover:bg-chrome transition" title="Project settings">
+            <Settings size={20} />
+         </button>
+      </div>}
+
+      {/* 2. File tree sidebar: hidden, not unmounted, when collapsed
+          (its window-event listeners serve the Header's File menu) */}
+      {!focusMode && (
+         <div className={`h-full border-r border-line z-10 transition-all ${isSidebarOpen ? '' : 'hidden'}`}>
+            <div className={sidebarMode === 'source' ? 'h-full' : 'hidden'}>
+              <Sidebar
+                 key={`source-${projectContentVersion}`}
+                 projectId={id}
+                 activeFile={activeFile}
+                 onSelectFile={openFile}
+                 content={content}
+                 onJumpToChar={(charPos) => editorApiRef.current?.scrollToChar(charPos)}
+                 mainFile={project?.main_file}
+                 onSetMainFile={handleSetMainFile}
+                 onFileRenamed={handleFileRenamed}
+                 onFileDeleted={handleFileDeleted}
+                 onProjectFilesChanged={refreshCompletionIndex}
+               />
+            </div>
+            {sidebarMode === 'history' && (
+              <HistoryPanel projectId={id} onRestored={handleHistoryRestored} />
+            )}
+         </div>
+      )}
+
+      {/* 3. Core Working Environment */}
+      <div className="flex flex-col flex-1 h-full min-w-0 bg-surface relative">
+        <EditorToolbar
+          onCompile={() => handleCompile()}
+          onCompileDraft={() => handleCompile({ draft: true })}
+          onCompileScope={(scope, options = {}) => handleCompile({ scope: scope.id, ...options })}
+          onCompileClean={() => handleCompile({ clean: true })}
+          onSave={handleSave}
+          onJumpToPdf={compiledScope || compiledDraft ? null : handleSyncView}
+          onEditorCommand={(command) => editorApiRef.current?.runCommand(command)}
+          lastSaved={lastSaved}
+          compiling={compiling}
+          previewIsDraft={compiledDraft}
+          previewScope={compiledScope}
+          currentCompileScope={currentCompileScope}
+          compileScopeCount={compileScopeInfo.scopes?.length || 0}
+          compileScopeReason={compileScopeInfo.reason}
+          workspaceMode={workspaceMode}
+          onWorkspaceModeChange={setWorkspaceMode}
+          focusMode={focusMode}
+          onFocusModeChange={setFocusMode}
+          onOpenPdf={() => window.open(pdfUrl, '_blank', 'noopener,noreferrer')}
+        />
+
+        {/* Open-file tabs (Overleaf-style) */}
+        {workspaceMode !== 'pdf' && openTabs.length > 0 && (
+          <div className="flex items-stretch bg-panel border-b border-line overflow-x-auto flex-shrink-0 h-8">
+            {openTabs.map((tab) => (
+              <div
+                key={tab}
+                onClick={() => setActiveFile(tab)}
+                title={tab}
+                className={`group flex items-center gap-1.5 px-3 text-xs font-medium cursor-pointer border-r border-line whitespace-nowrap transition-colors ${
+                  tab === activeFile
+                    ? 'bg-surface text-ink border-t-2 border-t-accent'
+                    : 'text-muted hover:text-ink hover:bg-sel border-t-2 border-t-transparent'
+                }`}
+              >
+                <span className="max-w-[160px] truncate">{tab.split('/').pop()}</span>
+                {openTabs.length > 1 && (
+                  <button
+                    onClick={(e) => closeTab(tab, e)}
+                    title="Close tab"
+                    className="p-0.5 rounded text-muted opacity-0 group-hover:opacity-100 hover:bg-line/60 hover:text-ink transition-opacity"
+                  ><X size={11} /></button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="relative flex-1 min-h-0 w-full overflow-hidden">
+          {loading && (
+             <div className="absolute inset-0 flex items-center justify-center text-muted bg-surface/70 z-20 backdrop-blur-sm">
+               <span className="font-medium animate-pulse">Loading active file data...</span>
+             </div>
+          )}
+
+          <SplitPane
+            mode={workspaceMode}
+            leftPanel={
+               <div className="flex flex-col h-full bg-surface">
+                 <div className="flex-1 overflow-auto min-h-0 bg-surface relative">
+                   {(() => {
+                     const fileType = getFileType(activeFile);
+                     if (fileType === 'image') {
+                       return (
+                         <div className="flex items-center justify-center h-full bg-well p-6">
+                           {fileSrc ? (
+                             <div className="flex flex-col items-center gap-4 max-w-full">
+                               <div className="text-muted text-xs uppercase tracking-widest font-bold mb-2">{activeFile}</div>
+                               <img
+                                 src={fileSrc}
+                                 alt={activeFile}
+                                 className="max-w-full max-h-[65vh] object-contain rounded shadow-2xl border border-line"
+                               />
+                             </div>
+                           ) : (
+                             <div className="text-muted animate-pulse">Loading image...</div>
+                           )}
+                         </div>
+                       );
+                     }
+                     if (fileType === 'eps') {
+                       return (
+                         <div className="flex items-center justify-center h-full bg-well p-6">
+                           <div className="max-w-sm text-center space-y-3">
+                             <div className="text-muted text-xs uppercase tracking-widest font-bold">{activeFile}</div>
+                             <p className="text-ink font-semibold">EPS figure</p>
+                             <p className="text-sm text-muted">
+                               Browsers cannot show PostScript, so there is no preview here. LaTeX converts it to PDF when you compile, and it appears in the document as usual.
+                             </p>
+                             <a
+                               href={`${api.defaults.baseURL}/projects/${id}/files/${activeFile}?download=1`}
+                               className="inline-block text-sm font-semibold text-accent hover:underline"
+                             >
+                               Download {activeFile.split('/').pop()}
+                             </a>
+                           </div>
+                         </div>
+                       );
+                     }
+                     if (fileType === 'pdf') {
+                       return (
+                         <div className="h-full w-full bg-well flex flex-col">
+                           <div className="text-muted text-xs uppercase tracking-widest font-bold px-4 py-2 border-b border-line">{activeFile}</div>
+                           {fileSrc ? (
+                             <iframe
+                               src={fileSrc}
+                               title={activeFile}
+                               className="flex-1 w-full border-0"
+                             />
+                           ) : (
+                             <div className="flex-1 flex items-center justify-center text-muted animate-pulse">Loading PDF...</div>
+                           )}
+                         </div>
+                       );
+                     }
+                     // Default: text editor
+                     return (
+                       <LatexEditor
+                         value={content}
+                         onChange={handleContentChange}
+                         onJumpToPdf={handleSyncView}
+                         completionIndex={completionIndex}
+                         activeFile={activeFile}
+                         ref={editorApiRef}
+                       />
+                     );
+                   })()}
+                 </div>
+               </div>
+            }
+            rightPanel={
+              <div className="relative h-full w-full flex flex-col bg-well isolate">
+                <div className="flex-1 overflow-hidden relative">
+                  <div className="absolute inset-0">
+                    <PdfViewer
+                      ref={pdfViewerRef}
+                      pdfUrl={pdfUrl}
+                      compiling={compiling}
+                      onSyncEdit={compiledScope || compiledDraft ? undefined : handleSyncEdit}
+                      onDownload={() => window.open(`${pdfUrl}&download=1`, '_blank')}
+                    />
+                  </div>
+                </div>
+                {missingFiles.length > 0 && (
+                  <MissingPackagesCard
+                    key={compileCount}
+                    missingFiles={missingFiles}
+                    onRecompile={() => headerCompileRef.current?.()}
+                  />
+                )}
+                <CompilationLog logs={logs} />
+              </div>
+            }
+          />
+        </div>
+      </div>
+
+      {showProjectSettings && (
+        <ProjectSettingsModal
+          projectId={id}
+          project={project}
+          onClose={() => setShowProjectSettings(false)}
+          onSaved={(proj) => setProject(proj)}
+        />
+      )}
+    </div>
+  );
+}

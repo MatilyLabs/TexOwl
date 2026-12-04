@@ -1,0 +1,834 @@
+import { spawn } from 'child_process';
+import { createHash } from 'crypto';
+import path from 'path';
+import fs from 'fs';
+import { projectPath, buildPath, resolveInProject } from '../config/paths.js';
+import { parseLatexLog } from '../utils/parseLatexLog.js';
+import { validateRelativePath } from '../security/filePolicy.js';
+import { runTool, whichTool } from './texToolchain.js';
+
+/** Documents already rebuilt once after a bitmap-font (PK) fallback. */
+const bitmapFontRetries = new Set();
+
+const LATEX_TIMEOUT = parseInt(process.env.LATEX_TIMEOUT || '120000', 10);
+const MAX_CONCURRENT = parseInt(process.env.MAX_CONCURRENT_COMPILES || '2', 10);
+
+// Restricted shell escape, as Overleaf and TeX Live use by default: the engine
+// may run only the distribution's allow-list (repstopdf for .eps images,
+// extractbb, makeindex, kpsewhich, ...), never an arbitrary \write18 command.
+// Fully disabling it made epstopdf warn on every graphicx document and left
+// .eps figures unconverted. Both TeX Live and MiKTeX accept this spelling.
+const SHELL_MODE_FLAG = '-shell-restricted';
+
+/** TeX jobname for an input path: basename without its extension. */
+function jobBase(file) {
+  const base = path.basename(file);
+  return base.includes('.') ? base.slice(0, base.lastIndexOf('.')) : base;
+}
+
+/**
+ * Search roots used by TeX when the selected main document lives below the
+ * project root. The main document's own directory wins; the recursive project
+ * root then provides Overleaf-style lookup for shared sources and assets. A
+ * trailing delimiter preserves the TeX distribution's standard search path.
+ */
+export function getProjectSearchEnv(projectRoot, mainDocumentDir, environment = process.env, outputDir = null, epsCacheDir = null) {
+  const portable = (value) => path.resolve(value).replace(/\\/g, '/');
+  const outputRoot = outputDir ? portable(outputDir).replace(/\/+$/, '') : null;
+  const mainRoot = portable(mainDocumentDir).replace(/\/+$/, '');
+  const projectTree = `${portable(projectRoot).replace(/\/+$/, '')}//`;
+  const sourceRoots = [...new Set([mainRoot, projectTree])];
+  // The EPS cache mirrors the project tree, so it gets the same two roots.
+  // epstopdf then finds "<figure>-eps-converted-to.pdf" already up to date
+  // and never writes a converted copy into the user's source folder.
+  let cacheRoots = [];
+  if (epsCacheDir) {
+    const cacheRoot = portable(epsCacheDir).replace(/\/+$/, '');
+    const mainRel = path.relative(path.resolve(projectRoot), path.resolve(mainDocumentDir)).replace(/\\/g, '/');
+    const mainInsideProject = mainRel && !mainRel.startsWith('..') && !path.isAbsolute(mainRel);
+    cacheRoots = [...new Set([mainInsideProject ? `${cacheRoot}/${mainRel}` : cacheRoot, `${cacheRoot}//`])];
+  }
+  const texRoots = [...new Set([outputRoot, ...sourceRoots, ...cacheRoots].filter(Boolean))];
+  const searchValue = (name, roots = sourceRoots) => [
+    ...roots,
+    ...(environment[name] ? [environment[name]] : []),
+  ].join(path.delimiter) + path.delimiter;
+
+  return {
+    // The active build directory must win for .aux/.toc lookups. Otherwise a
+    // stale generated file in the source tree can shadow the current build and
+    // leave valid citations as question marks.
+    TEXINPUTS: searchValue('TEXINPUTS', texRoots),
+    BIBINPUTS: searchValue('BIBINPUTS'),
+    BSTINPUTS: searchValue('BSTINPUTS'),
+  };
+}
+
+const EPS_CONVERTED_SUFFIX = '-eps-converted-to.pdf';
+const MAX_EPS_FILES = 200;
+const EPS_TIMEOUT = 60000;
+
+/** Project-relative paths of every .eps file (hidden folders skipped). */
+function listEpsFiles(root) {
+  const found = [];
+  const walk = (dir, rel) => {
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      if (found.length >= MAX_EPS_FILES || entry.name.startsWith('.')) continue;
+      const childRel = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) walk(path.join(dir, entry.name), childRel);
+      else if (entry.isFile() && entry.name.toLowerCase().endsWith('.eps')) found.push(childRel);
+    }
+  };
+  walk(root, '');
+  return found;
+}
+
+/** Where the converted PDF for a project-relative .eps file is cached. */
+export function epsCachePath(cacheDir, relEps) {
+  return path.join(cacheDir, ...`${relEps.slice(0, -'.eps'.length)}${EPS_CONVERTED_SUFFIX}`.split('/'));
+}
+
+/**
+ * Convert the project's EPS figures to PDF inside the build folder before TeX
+ * runs. pdfTeX/LuaTeX would otherwise convert them through restricted shell
+ * escape, which writes next to the figure relative to TeX's working directory:
+ * that pollutes the source folder, and fails outright when the main document
+ * sits in a subfolder. Ghostscript runs in -dSAFER mode (epstopdf's default).
+ * Returns warnings; a failed conversion leaves TeX to report the figure.
+ */
+export async function prepareEpsFigures(srcDir, cacheDir, { tool = null } = {}) {
+  const files = listEpsFiles(srcDir);
+  if (!files.length) return { converted: 0, warnings: [] };
+  const converter = tool || (whichTool('epstopdf') ? 'epstopdf' : whichTool('miktex-epstopdf') ? 'miktex-epstopdf' : null);
+  if (!converter) {
+    return { converted: 0, warnings: ['EPS figures need epstopdf (part of TeX Live and MiKTeX) and Ghostscript; neither was found.'] };
+  }
+  const warnings = [];
+  let converted = 0;
+  for (const rel of files) {
+    const source = path.join(srcDir, ...rel.split('/'));
+    const target = epsCachePath(cacheDir, rel);
+    try {
+      const sourceTime = fs.statSync(source).mtimeMs;
+      if (fs.existsSync(target) && fs.statSync(target).mtimeMs >= sourceTime) continue;
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.rmSync(target, { force: true });
+      await runTool(converter, [`--outfile=${target}`, source], { timeout: EPS_TIMEOUT, cwd: path.dirname(target) });
+      if (!fs.existsSync(target)) throw new Error('no PDF was produced');
+      converted += 1;
+    } catch (error) {
+      fs.rmSync(target, { force: true });
+      warnings.push(`Could not convert ${rel} to PDF: ${String(error.message || error).split('\n')[0]}`);
+    }
+  }
+  return { converted, warnings };
+}
+
+/**
+ * True when the final log reports an unresolved citation/reference whose
+ * mapping is already present in the auxiliary file. That state only needs one
+ * more TeX pass; it is different from a genuinely missing bibliography key.
+ */
+export function needsReferenceConvergence(logContent, auxContent) {
+  if (!logContent || !auxContent) return false;
+
+  const mappingExists = (command, key) => auxContent.includes(`\\${command}{${key}}`);
+  const hasResolvableWarning = (kind, command) => {
+    const expression = new RegExp(kind + "\\s+[`']([^`']+)[`'][^\\r\\n]*undefined", 'gi');
+    return [...logContent.matchAll(expression)].some((match) => mappingExists(command, match[1]));
+  };
+
+  return hasResolvableWarning('Citation', 'bibcite')
+    || hasResolvableWarning('Reference', 'newlabel');
+}
+
+/** Build the ephemeral main source used for graphics-free draft previews. */
+export function createDraftSource(source) {
+  return `\\PassOptionsToPackage{draft}{graphicx}\n${source}`;
+}
+
+const AUXILIARY_SUFFIXES = [
+  '.aux', '.bbl', '.bcf', '.toc', '.lof', '.lot', '.out', '.idx', '.ind',
+  '.ilg', '.glo', '.gls', '.acn', '.acr', '.alg', '.run.xml',
+];
+
+function stripLatexComments(source) {
+  return source.split(/\r?\n/).map((line) => {
+    for (let i = 0; i < line.length; i++) {
+      if (line[i] !== '%') continue;
+      let slashes = 0;
+      for (let j = i - 1; j >= 0 && line[j] === '\\'; j--) slashes++;
+      if (slashes % 2 === 0) return line.slice(0, i) + ' '.repeat(line.length - i);
+    }
+    return line;
+  }).join('\n');
+}
+
+function searchableLatex(source) {
+  return stripLatexComments(source).replace(
+    /\\begin\{(verbatim\*?|lstlisting|minted|comment)\}[\s\S]*?\\end\{\1\}/g,
+    (block) => block.replace(/[^\r\n]/g, ' '),
+  );
+}
+
+function commandMatches(source, command) {
+  const matches = [];
+  const expression = new RegExp(`(^|[^\\\\])\\\\${command}\\s*\\{([^{}\\r\\n]+)\\}`, 'gm');
+  for (const match of searchableLatex(source).matchAll(expression)) {
+    matches.push({
+      reference: match[2].trim(),
+      start: match.index + match[1].length,
+      end: match.index + match[0].length,
+    });
+  }
+  return matches;
+}
+
+function commandReferences(source, command) {
+  return commandMatches(source, command).map((match) => match.reference);
+}
+
+function resolveTexReference(projectId, reference, fromFile = '') {
+  if (!reference || /[\\{}#$]/.test(reference)) return null;
+  const candidate = path.posix.extname(reference) ? reference : `${reference}.tex`;
+  const fromDirectory = path.posix.dirname(fromFile.replace(/\\/g, '/'));
+  const candidates = fromDirectory === '.'
+    ? [candidate]
+    : [path.posix.join(fromDirectory, candidate), candidate];
+
+  for (const relativePath of [...new Set(candidates)]) {
+    const validation = validateRelativePath(relativePath, { kind: 'file' });
+    if (!validation.ok || validation.extension !== '.tex') continue;
+    const absolute = resolveInProject(projectId, validation.path);
+    if (absolute && fs.existsSync(absolute) && fs.statSync(absolute).isFile()) {
+      return { path: validation.path, absolute };
+    }
+  }
+  return null;
+}
+
+function titleFromSource(source, fallbackPath) {
+  const match = searchableLatex(source).match(/\\(?:part|chapter|section)\*?\s*(?:\[[^\]]*\]\s*)?\{([^{}]+)\}/);
+  if (match) {
+    const plain = match[1]
+      .replace(/\\[a-zA-Z@]+\*?(?:\[[^\]]*\])?/g, '')
+      .replace(/[{}~]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (plain) return plain;
+  }
+  const base = path.posix.basename(fallbackPath, '.tex');
+  return base.replace(/[-_]+/g, ' ').replace(/\b\w/g, (char) => char.toUpperCase());
+}
+
+function structuralTitleFromSource(source) {
+  const match = searchableLatex(source).match(/\\(?:part|chapter|section)\*?\s*(?:\[[^\]]*\]\s*)?\{([^{}]+)\}/);
+  if (!match) return null;
+  return titleFromSource(source, '');
+}
+
+function inputClosure(projectId, entryPath) {
+  const files = [];
+  const visited = new Set();
+  const visit = (filePath) => {
+    if (visited.has(filePath)) return;
+    visited.add(filePath);
+    const absolute = resolveInProject(projectId, filePath);
+    if (!absolute || !fs.existsSync(absolute)) return;
+    files.push(filePath);
+    const source = fs.readFileSync(absolute, 'utf8');
+    for (const reference of commandReferences(source, 'input')) {
+      const resolved = resolveTexReference(projectId, reference, filePath);
+      if (resolved) visit(resolved.path);
+    }
+  };
+  visit(entryPath);
+  return files;
+}
+
+/** Find file-backed document parts that TexOwl can isolate safely. */
+export function discoverCompileScopes(projectId, mainFile = 'main.tex') {
+  const mainValidation = validateRelativePath(mainFile, { kind: 'file' });
+  const mainAbsolute = mainValidation.ok && mainValidation.extension === '.tex'
+    ? resolveInProject(projectId, mainValidation.path)
+    : null;
+  if (!mainAbsolute || !fs.existsSync(mainAbsolute)) {
+    return { mainFile, scopes: [], supported: false, reason: 'Main document was not found.' };
+  }
+
+  const scopes = [];
+  const seenScopes = new Set();
+  const visitedInputs = new Set();
+  const visitInputs = (filePath) => {
+    if (visitedInputs.has(filePath)) return;
+    visitedInputs.add(filePath);
+    const absolute = resolveInProject(projectId, filePath);
+    if (!absolute || !fs.existsSync(absolute)) return;
+    const source = fs.readFileSync(absolute, 'utf8');
+
+    for (const includeToken of commandReferences(source, 'include')) {
+      const resolved = resolveTexReference(projectId, includeToken, filePath);
+      if (!resolved || seenScopes.has(resolved.path)) continue;
+      seenScopes.add(resolved.path);
+      const includeSource = fs.readFileSync(resolved.absolute, 'utf8');
+      scopes.push({
+        id: resolved.path,
+        path: resolved.path,
+        kind: 'include',
+        includeToken,
+        label: titleFromSource(includeSource, resolved.path),
+        files: inputClosure(projectId, resolved.path),
+      });
+    }
+
+    for (const inputToken of commandReferences(source, 'input')) {
+      const resolved = resolveTexReference(projectId, inputToken, filePath);
+      if (resolved) visitInputs(resolved.path);
+    }
+  };
+  visitInputs(mainValidation.path);
+
+  // Unlike \include, \input has no native \includeonly mechanism. Direct
+  // body-level inputs are still safe to isolate when their target owns a
+  // structural heading; preamble/config and figure snippets stay shared.
+  const mainSource = fs.readFileSync(mainAbsolute, 'utf8');
+  const searchableMain = searchableLatex(mainSource);
+  const documentStart = searchableMain.search(/\\begin\s*\{document\}/);
+  const documentEnd = searchableMain.search(/\\end\s*\{document\}/);
+  const bodyInputParts = documentStart < 0 ? [] : commandMatches(mainSource, 'input')
+    .filter((match) => match.start > documentStart && (documentEnd < 0 || match.start < documentEnd))
+    .map((match) => ({
+      ...match,
+      resolved: resolveTexReference(projectId, match.reference, mainValidation.path),
+    }))
+    .filter((match) => {
+      if (!match.resolved) return false;
+      const targetSource = fs.readFileSync(match.resolved.absolute, 'utf8');
+      return Boolean(structuralTitleFromSource(targetSource));
+    });
+  const inputTokens = [...new Set(bodyInputParts.map((part) => part.reference))];
+
+  for (const part of bodyInputParts) {
+    const { resolved } = part;
+    if (seenScopes.has(resolved.path)) continue;
+    seenScopes.add(resolved.path);
+    const inputSource = fs.readFileSync(resolved.absolute, 'utf8');
+    scopes.push({
+      id: resolved.path,
+      path: resolved.path,
+      kind: 'input',
+      inputToken: part.reference,
+      inputTokens,
+      label: structuralTitleFromSource(inputSource) || titleFromSource(inputSource, resolved.path),
+      files: inputClosure(projectId, resolved.path),
+    });
+  }
+
+  return {
+    mainFile: mainValidation.path,
+    scopes,
+    supported: scopes.length > 0,
+    reason: scopes.length > 0
+      ? null
+      : 'No file-backed document parts were found. Use \\include{...} or a body-level \\input{...} file containing a chapter or section heading.',
+  };
+}
+
+/** Inject compile controls into an ephemeral copy of the main source. */
+export function createScopedSource(source, scopeOrIncludeToken, { draft = false } = {}) {
+  const scope = typeof scopeOrIncludeToken === 'string'
+    ? { kind: 'include', includeToken: scopeOrIncludeToken }
+    : scopeOrIncludeToken;
+  const prefix = draft ? '\\PassOptionsToPackage{draft}{graphicx}\n' : '';
+
+  if (scope?.kind === 'input') {
+    const selectedToken = scope.inputToken;
+    const siblingTokens = new Set(scope.inputTokens || []);
+    if (!selectedToken || !siblingTokens.has(selectedToken)) {
+      throw new Error('Input-scoped compilation requires a selected body-level input.');
+    }
+
+    const searchable = searchableLatex(source);
+    const documentStart = searchable.search(/\\begin\s*\{document\}/);
+    const documentEnd = searchable.search(/\\end\s*\{document\}/);
+    if (documentStart < 0) throw new Error('Scoped compilation requires \\begin{document}.');
+
+    let generated = source;
+    const omitted = commandMatches(source, 'input')
+      .filter((match) => match.start > documentStart && (documentEnd < 0 || match.start < documentEnd))
+      .filter((match) => siblingTokens.has(match.reference) && match.reference !== selectedToken)
+      .sort((a, b) => b.start - a.start);
+    for (const match of omitted) {
+      const blank = source.slice(match.start, match.end).replace(/[^\r\n]/g, ' ');
+      generated = generated.slice(0, match.start) + blank + generated.slice(match.end);
+    }
+    return `${prefix}${generated}`;
+  }
+
+  const includeToken = scope?.includeToken;
+  if (!includeToken) throw new Error('Include-scoped compilation requires an include target.');
+  const documentClass = /\\documentclass(?:\s*\[[^\]]*\])?\s*\{[^{}]+\}/.exec(searchableLatex(source));
+  if (!documentClass) throw new Error('Scoped compilation requires a main document with \\documentclass.');
+  const insertionPoint = documentClass.index + documentClass[0].length;
+  return `${prefix}${source.slice(0, insertionPoint)}\n\\includeonly{${includeToken}}${source.slice(insertionPoint)}`;
+}
+
+function scopeDirectoryName(scope) {
+  const stem = path.posix.basename(scope, '.tex').replace(/[^a-z0-9_-]/gi, '-').slice(0, 36) || 'part';
+  const digest = createHash('sha256').update(scope).digest('hex').slice(0, 12);
+  return `${stem}-${digest}`;
+}
+
+export function getCompileOutputDir(projectId, { draft = false, scope = null } = {}) {
+  const root = buildPath(projectId);
+  if (scope) return path.join(root, 'scopes', scopeDirectoryName(scope), draft ? 'draft' : 'normal');
+  return draft ? path.join(root, 'draft') : root;
+}
+
+function seedScopedAuxiliaryFiles(projectId, outDir, scope) {
+  const root = buildPath(projectId);
+  const mainAuxExists = fs.existsSync(root)
+    && fs.readdirSync(root, { withFileTypes: true }).some((entry) => entry.isFile() && entry.name.endsWith('.aux'));
+  if (!mainAuxExists) return false;
+
+  const selectedAux = scope.replace(/\.tex$/i, '.aux').toLowerCase();
+  const visit = (directory, relative = '') => {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      if (!relative && (entry.name === 'draft' || entry.name === 'scopes')) continue;
+      const source = path.join(directory, entry.name);
+      const nextRelative = relative ? path.join(relative, entry.name) : entry.name;
+      if (entry.isDirectory()) {
+        visit(source, nextRelative);
+        continue;
+      }
+      const portable = nextRelative.replace(/\\/g, '/').toLowerCase();
+      if (portable === selectedAux || !AUXILIARY_SUFFIXES.some((suffix) => portable.endsWith(suffix))) continue;
+      const destination = path.join(outDir, nextRelative);
+      fs.mkdirSync(path.dirname(destination), { recursive: true });
+      fs.copyFileSync(source, destination);
+    }
+  };
+  visit(root);
+  return true;
+}
+
+// Map project.compiler → latexmk engine flag
+const ENGINE_FLAGS = {
+  pdflatex: '-pdf',
+  xelatex: '-xelatex',
+  lualatex: '-lualatex',
+};
+
+/** Draft previews bypass Perl-based latexmk entirely. */
+export function getDraftCompilerInvocation({ compiler, fileBase, outDir, compileTarget, srcDir = outDir, platform = process.platform }) {
+  const engine = ENGINE_FLAGS[compiler] ? compiler : 'pdflatex';
+  const texifyEngine = { pdflatex: 'pdftex', xelatex: 'xetex', lualatex: 'luatex' }[engine];
+  const engineArgs = [
+    SHELL_MODE_FLAG, '-interaction=nonstopmode', '-synctex=1', '-file-line-error',
+    `-jobname=${fileBase}`,
+    `-output-directory=${outDir}`,
+    compileTarget,
+  ];
+
+  if (platform === 'win32') {
+    return {
+      command: 'texify',
+      args: [
+        '--batch', '--pdf', '--language=LaTeX', `--engine=${texifyEngine}`, `--job-name=${fileBase}`,
+        '--synctex=1', '--max-iterations=1',
+        `--include-directory=${srcDir}`,
+        `--tex-option=${SHELL_MODE_FLAG}`,
+        '--tex-option=-file-line-error',
+        compileTarget,
+      ],
+      cwd: outDir,
+      fallback: { command: engine, args: engineArgs },
+    };
+  }
+
+  return { command: engine, args: engineArgs, cwd: srcDir, fallback: null };
+}
+
+/**
+ * Kill a spawned compiler and its whole process tree.
+ *
+ * latexmk spawns engine children (pdflatex/xelatex/biber). On Windows,
+ * `taskkill /T` walks the parent-PID chain — but if an intermediate parent
+ * already exited, orphaned engines survive and keep spinning at 100% CPU.
+ * So after the tree kill we also sweep: kill any TeX engine process whose
+ * command line contains THIS compile's project UUID (it appears in the
+ * -outdir/-output-directory argument of every engine invocation, is unique
+ * per project, and needs no escaping — no collateral damage possible).
+ */
+function killTree(child, projectId) {
+  if (process.platform === 'win32') {
+    if (child.exitCode === null && !child.killed) {
+      spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true });
+    }
+    const needle = String(projectId).replace(/[^a-zA-Z0-9-]/g, '');
+    if (needle.length >= 8) {
+      const ps = [
+        "Get-CimInstance Win32_Process -Filter \"Name='pdflatex.exe' or Name='xelatex.exe' or Name='lualatex.exe' or Name='luahbtex.exe' or Name='biber.exe' or Name='bibtex.exe' or Name='latexmk.exe' or Name='perl.exe'\"",
+        `| Where-Object { $_.CommandLine -like '*${needle}*' }`,
+        '| ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
+      ].join(' ');
+      spawn('powershell', ['-NoProfile', '-Command', ps], { windowsHide: true });
+    }
+  } else if (child.exitCode === null && !child.killed) {
+    try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
+  }
+}
+
+/** Run one compiler process with a hard timeout. Resolves {code, output, timedOut}. */
+function runCompiler(cmd, args, cwd, killNeedle, extraEnv = {}) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, {
+      cwd,
+      windowsHide: true,
+      detached: process.platform !== 'win32', // POSIX: own process group so we can kill -pid
+      env: {
+        ...process.env,
+        ...extraEnv,
+        // MiKTeX: install missing packages automatically instead of popping
+        // a GUI prompt that hangs a headless compile forever.
+        MIKTEX_AUTOINSTALL: '1',
+        // Kpathsea-compatible engines: paranoid reads, writes only below cwd.
+        openin_any: 'p',
+        openout_any: 'p',
+        // Defense in depth in addition to the explicit command-line switch:
+        // if a switch is ever dropped, kpathsea engines fall back to
+        // restricted ('p'), never to unrestricted.
+        shell_escape: 'p',
+      },
+    });
+
+    let output = '';
+    let timedOut = false;
+    let settled = false;
+    const finish = (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ code, output, timedOut });
+    };
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killTree(child, killNeedle);
+      // Belt and braces: if even 'exit' doesn't arrive shortly, force-resolve
+      setTimeout(() => finish(null), 5000);
+    }, LATEX_TIMEOUT);
+
+    child.stdout.on('data', (d) => { output += d.toString(); });
+    child.stderr.on('data', (d) => { output += d.toString(); });
+    child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+    // 'exit', NOT 'close': an orphaned grandchild (e.g. pdflatex spawned by
+    // latexmk) inherits our pipes and would keep 'close' from ever firing.
+    child.on('exit', (code) => finish(code));
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Compile queue: global concurrency cap + one compile per project at a time.
+// A second request for a project already compiling replaces any queued one
+// (latest content wins — matches how users hammer the compile button).
+// ---------------------------------------------------------------------------
+let running = 0;
+const waiting = []; // [{ projectId, job, resolve }]
+const activeProjects = new Set();
+
+function pump() {
+  for (let i = 0; i < waiting.length && running < MAX_CONCURRENT; i++) {
+    const entry = waiting[i];
+    if (activeProjects.has(entry.projectId)) continue; // this project is busy
+    waiting.splice(i, 1); i--;
+    running++;
+    activeProjects.add(entry.projectId);
+    entry.job()
+      .then(entry.resolve, (err) => entry.resolve({
+        success: false,
+        log: `Compile failed to start: ${err?.message || err}`,
+        parsedLog: [],
+      }))
+      .finally(() => {
+        running--;
+        activeProjects.delete(entry.projectId);
+        pump();
+      });
+  }
+}
+
+function enqueue(projectId, job) {
+  return new Promise((resolve) => {
+    // Replace a stale queued compile for the same project
+    const idx = waiting.findIndex((w) => w.projectId === projectId);
+    if (idx !== -1) {
+      waiting[idx].resolve({
+        success: false, superseded: true,
+        log: 'Compile superseded by a newer request.', parsedLog: [],
+      });
+      waiting.splice(idx, 1);
+    }
+    waiting.push({ projectId, job, resolve });
+    pump();
+  });
+}
+
+/**
+ * Compile a project.
+ *
+ * Design:
+ * - Sources stay in data/projects/<id>; latexmk writes ALL artifacts
+ *   (aux, log, pdf, synctex) to data/builds/<id> via -outdir.
+ * - The build dir persists between runs → latexmk sees unchanged aux files
+ *   and does fast incremental recompiles.
+ * - SyncTeX is always generated (Phase 3 uses it for two-way jump).
+ * - No base64: caller streams the PDF from disk via getOutputPdfPath().
+ *
+ * @returns {Promise<{success, log, parsedLog, timedOut?, pdfFile?}>}
+ */
+export const compileProject = (projectId, file = 'main.tex', compiler = 'pdflatex', options = {}) =>
+  enqueue(projectId, () => doCompile(projectId, file, compiler, options));
+
+async function doCompile(projectId, file, compiler, { draft = false, scope = null, clean = false } = {}) {
+  const srcDir = projectPath(projectId);
+  if (!fs.existsSync(srcDir)) {
+    return { success: false, log: 'Project not found on server', parsedLog: [] };
+  }
+  // Defense in depth (routes validate too): the target must resolve inside
+  // the project and must not look like a CLI flag for latexmk's argv.
+  const targetValidation = validateRelativePath(file, { kind: 'file' });
+  const absTarget = targetValidation.ok && targetValidation.extension === '.tex'
+    ? resolveInProject(projectId, targetValidation.path)
+    : null;
+  if (!absTarget || !fs.existsSync(absTarget)) {
+    return { success: false, log: `Main file "${file}" not found in project`, parsedLog: [] };
+  }
+  let selectedScope = null;
+  if (scope != null) {
+    if (typeof scope !== 'string') {
+      return { success: false, log: 'Invalid compile scope.', parsedLog: [] };
+    }
+    const discovery = discoverCompileScopes(projectId, targetValidation.path);
+    selectedScope = discovery.scopes.find((candidate) => candidate.id === scope) || null;
+    if (!selectedScope) {
+      return {
+        success: false,
+        log: `The requested document part "${scope}" is not a safe \\include or structural \\input target in the main document.`,
+        parsedLog: [],
+      };
+    }
+  }
+
+  // Every scope/graphics combination owns its build state. This prevents a
+  // partial or draft preview from changing the authoritative full build.
+  const outDir = getCompileOutputDir(projectId, { draft, scope: selectedScope?.id });
+  if (clean) fs.rmSync(outDir, { recursive: true, force: true });
+  fs.mkdirSync(outDir, { recursive: true });
+  // Draft builds draw image boxes and XeLaTeX reads EPS itself (via
+  // xdvipdfmx), so only pdfLaTeX/LuaLaTeX full builds need the EPS cache.
+  let epsCacheDir = null;
+  let epsWarnings = [];
+  let epsConverted = 0;
+  if (!draft && compiler !== 'xelatex') {
+    epsCacheDir = path.join(buildPath(projectId), 'eps-cache');
+    ({ warnings: epsWarnings, converted: epsConverted } = await prepareEpsFigures(srcDir, epsCacheDir));
+  }
+  const sourceSearchEnv = getProjectSearchEnv(srcDir, path.dirname(absTarget), process.env, outDir, epsCacheDir);
+
+  const engineFlag = ENGINE_FLAGS[compiler] || ENGINE_FLAGS.pdflatex;
+  // TeX's jobname is the BASENAME of the input — artifacts for
+  // chapters/main.tex land at <outdir>/main.pdf, not chapters/main.pdf.
+  const fileBase = jobBase(file);
+  let compileTarget = file;
+
+  if (draft || selectedScope) {
+    // Generate an ephemeral source instead of touching the user's document.
+    // Draft keeps image dimensions as labelled boxes; scope uses includeonly.
+    const wrapperPath = path.join(outDir, selectedScope ? '__texowl_scoped__.tex' : '__texowl_draft__.tex');
+    const source = fs.readFileSync(absTarget, 'utf8');
+    let generatedSource;
+    try {
+      generatedSource = selectedScope
+        ? createScopedSource(source, selectedScope, { draft })
+        : createDraftSource(source);
+    } catch (error) {
+      return { success: false, log: error.message, parsedLog: [] };
+    }
+    fs.writeFileSync(wrapperPath, generatedSource, 'utf8');
+    compileTarget = wrapperPath;
+  }
+
+  const scopeWarnings = [...epsWarnings];
+  if (selectedScope) {
+    const seeded = seedScopedAuxiliaryFiles(projectId, outDir, selectedScope.path);
+    if (!seeded) {
+      scopeWarnings.push('References and page numbers may be incomplete until the full document has been compiled once.');
+    }
+    scopeWarnings.push('Bibliography, index, glossary, and cross-document references may be stale in this partial preview.');
+  }
+
+  let result;
+  let latexmkArgs = null;
+  let usedLatexmk = false;
+  if (draft) {
+    const invocation = getDraftCompilerInvocation({ compiler, fileBase, outDir, compileTarget, srcDir });
+    try {
+      result = await runCompiler(invocation.command, invocation.args, invocation.cwd, projectId, sourceSearchEnv);
+    } catch (err) {
+      if (err.code === 'ENOENT' && invocation.fallback) {
+        try {
+          result = await runCompiler(invocation.fallback.command, invocation.fallback.args, srcDir, projectId, sourceSearchEnv);
+        } catch (fallbackError) {
+          return {
+            success: false, parsedLog: [],
+            log: `No draft compiler found (tried ${invocation.command}, ${invocation.fallback.command}). Run "npm run doctor" in backend/ for setup help.\n${fallbackError.message}`,
+          };
+        }
+      } else {
+        return { success: false, log: err.message, parsedLog: [] };
+      }
+    }
+  } else {
+    latexmkArgs = [
+      engineFlag,
+      SHELL_MODE_FLAG,
+      // A freshly converted figure may be one the last run could not find,
+      // which latexmk does not track: force a rebuild in that case.
+      ...(epsConverted > 0 ? ['-g'] : []),
+      '-interaction=nonstopmode',
+      '-synctex=1',
+      '-file-line-error',
+      `-outdir=${outDir}`,
+      ...(selectedScope ? [`-jobname=${fileBase}`] : []),
+      compileTarget,
+    ];
+
+    try {
+      result = await runCompiler('latexmk', latexmkArgs, srcDir, projectId, sourceSearchEnv);
+      usedLatexmk = true;
+    } catch (err) {
+      if (err.code !== 'ENOENT') {
+        return { success: false, log: err.message, parsedLog: [] };
+      }
+
+      const engine = ENGINE_FLAGS[compiler] ? compiler : 'pdflatex';
+      const engineArgs = [
+        SHELL_MODE_FLAG, '-interaction=nonstopmode', '-synctex=1', '-file-line-error',
+        `-output-directory=${outDir}`,
+        ...(selectedScope ? [`-jobname=${fileBase}`] : []),
+        compileTarget,
+      ];
+      try {
+        result = await runCompiler(engine, engineArgs, srcDir, projectId, sourceSearchEnv);
+      } catch (err2) {
+        return {
+          success: false, parsedLog: [],
+          log: `No LaTeX compiler found (tried latexmk, ${engine}). Run "npm run doctor" in backend/ for setup help.\n${err2.message}`,
+        };
+      }
+    }
+  }
+
+  const pdfPath = path.join(outDir, `${fileBase}.pdf`);
+  const logPath = path.join(outDir, `${fileBase}.log`);
+
+  // latexmk normally converges references itself. Recover from a stale
+  // dependency database only when the log says a mapping is unresolved while
+  // the current .aux already contains that exact mapping. One forced pass is
+  // sufficient and avoids slowing down documents with genuinely missing keys.
+  if (usedLatexmk && !selectedScope && !result.timedOut) {
+    const auxPath = path.join(outDir, `${fileBase}.aux`);
+    try {
+      const currentLog = fs.readFileSync(logPath, 'utf8');
+      const currentAux = fs.readFileSync(auxPath, 'utf8');
+      if (needsReferenceConvergence(currentLog, currentAux)) {
+        result = await runCompiler('latexmk', ['-g', ...latexmkArgs], srcDir, projectId, sourceSearchEnv);
+      }
+    } catch {
+      // A missing log/aux is handled by the normal error and PDF checks below.
+    }
+  }
+
+  // MiKTeX installs a missing font package in the middle of a compile but
+  // only rebuilds its font maps afterwards, so that compile embeds blurry
+  // 600 dpi bitmap (PK) fonts. The log names them (".../sfrm1000.600pk>").
+  // Refresh the maps and rebuild once; never twice for the same document in
+  // one server run, because a few fonts genuinely exist only as bitmaps.
+  if (usedLatexmk && !result.timedOut && !draft) {
+    const key = `${projectId}:${compileTarget}`;
+    try {
+      const currentLog = fs.readFileSync(logPath, 'utf8');
+      if (/\.\d{3,4}pk>/.test(currentLog) && !bitmapFontRetries.has(key) && whichTool('initexmf')) {
+        bitmapFontRetries.add(key);
+        await runTool('initexmf', ['--mkmaps'], { timeout: 120000 }).catch(() => {});
+        result = await runCompiler('latexmk', ['-g', ...latexmkArgs], srcDir, projectId, sourceSearchEnv);
+      }
+    } catch {
+      // No log: the normal error and PDF checks below report it.
+    }
+  }
+
+  let logContent = result.output;
+  if (fs.existsSync(logPath)) {
+    try { logContent = fs.readFileSync(logPath, 'utf-8'); } catch { /* keep stdout */ }
+  }
+
+  if (result.timedOut) {
+    // The orphan sweep (PowerShell) runs asynchronously; wait it out so a
+    // follow-up compile of this project isn't caught by the UUID match.
+    await new Promise((r) => setTimeout(r, 2500));
+  }
+
+  const parsedLog = parseLatexLog(logContent);
+  if (result.timedOut) {
+    parsedLog.unshift({
+      type: 'error', line: null,
+      message: `Compilation timed out after ${Math.round(LATEX_TIMEOUT / 1000)}s and was stopped. Check for infinite loops or missing packages.`,
+    });
+  }
+
+  // Success = we produced a PDF and the log shows no errors.
+  // Deliberately NOT keyed on exit code: latexmk/pdflatex exit non-zero for
+  // recoverable issues (stale bibtex state, font warnings) while still
+  // emitting a perfectly good PDF.
+  const pdfExists = fs.existsSync(pdfPath);
+  const hasErrors = parsedLog.some((e) => e.type === 'error');
+  const success = pdfExists && !result.timedOut && !hasErrors;
+
+  return {
+    success,
+    timedOut: result.timedOut,
+    // Even on error, an older/partial PDF may exist and is worth showing
+    pdfFile: pdfExists ? `${fileBase}.pdf` : null,
+    log: logContent,
+    parsedLog,
+    draft,
+    scope: selectedScope ? {
+      id: selectedScope.id,
+      path: selectedScope.path,
+      label: selectedScope.label,
+      kind: selectedScope.kind,
+    } : null,
+    scopeWarnings,
+  };
+}
+
+/** Absolute path of a project's compiled PDF (or null if never compiled). */
+export function getOutputPdfPath(projectId, mainFile = 'main.tex', { draft = false, scope = null } = {}) {
+  const outputDir = getCompileOutputDir(projectId, { draft, scope });
+  const pdfPath = path.join(outputDir, `${jobBase(mainFile)}.pdf`);
+  return fs.existsSync(pdfPath) ? pdfPath : null;
+}
+
+/** Remove a project's build directory (project deletion / clean rebuild). */
+export function cleanBuild(projectId) {
+  fs.rmSync(buildPath(projectId), { recursive: true, force: true });
+}

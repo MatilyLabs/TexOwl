@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="320" viewBox="0 0 1240 320" role="img" aria-labelledby="title desc">
+  <title id="title">TexOwl final logo for dark backgrounds</title>
+  <desc id="desc">The wide precision brace owl paired with a single-color ivory academic serif TeXOwl wordmark.</desc>
+
+  <g transform="translate(10 16) scale(.5625)">
+    <path fill="#EAF2F6" d="M182 52h-25c-44 0-68 27-68 74v48c0 32-12 47-42 56l-17 5v42l17 5c30 9 42 24 42 56v48c0 47 24 74 68 74h25v-50h-15c-18 0-27-10-27-31v-50c0-35-14-59-43-73 29-14 43-38 43-73v-50c0-21 9-31 27-31h15V52Z"/>
+    <path fill="#EAF2F6" d="M458 52h25c44 0 68 27 68 74v48c0 32 12 47 42 56l17 5v42l-17 5c-30 9-42 24-42 56v48c0 47-24 74-68 74h-25v-50h15c18 0 27-10 27-31v-50c0-35 14-59 43-73-29-14-43-38-43-73v-50c0-21-9-31-27-31h-15V52Z"/>
+    <circle cx="247" cy="232" r="37" fill="none" stroke="#2FBFA0" stroke-width="14"/>
+    <circle cx="393" cy="232" r="37" fill="none" stroke="#2FBFA0" stroke-width="14"/>
+    <circle cx="247" cy="232" r="11" fill="#EAF2F6"/>
+    <circle cx="393" cy="232" r="11" fill="#EAF2F6"/>
+    <path d="M320 279h32l-32 57-32-57h32Z" fill="#E3C57E"/>
+  </g>
+
+  <text x="403" y="223" fill="#EAF2F6" font-family="Times New Roman, Times, serif" font-size="210" font-weight="400" letter-spacing="-5">TeXOwl</text>
+</svg>

@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use or build on TexOwl, please cite it as below."
+title: "TexOwl: a free, offline LaTeX editor"
+abstract: "TexOwl is a free, open-source LaTeX editor for Windows, macOS and Linux that works like Overleaf but compiles on the user's own computer."
+type: software
+authors:
+  - family-names: "Malo"
+    given-names: "Ripon Chandra"
+  - name: "Matily"
+    website: "https://matily.org"
+repository-code: "https://github.com/MatilyLabs/TexOwl"
+license: AGPL-3.0-only
+version: 0.3.0
+date-released: 2026-12-04
+keywords:
+  - latex
+  - latex-editor
+  - overleaf-alternative
+  - offline

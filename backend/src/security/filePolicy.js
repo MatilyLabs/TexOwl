@@ -1,0 +1,181 @@
+import fs from 'fs';
+import path from 'path';
+import { TextDecoder } from 'util';
+import { projectPath } from '../config/paths.js';
+
+const envLimit = (name, fallback) => {
+  const value = Number.parseInt(process.env[name] || '', 10);
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+};
+
+export const FILE_LIMITS = Object.freeze({
+  maxTextBytes: envLimit('TEXOWL_MAX_TEXT_BYTES', 2 * 1024 * 1024),
+  maxBinaryBytes: envLimit('TEXOWL_MAX_BINARY_BYTES', 10 * 1024 * 1024),
+  maxUploadFiles: envLimit('TEXOWL_MAX_UPLOAD_FILES', 20),
+  maxProjectBytes: envLimit('TEXOWL_MAX_PROJECT_BYTES', 250 * 1024 * 1024),
+  maxProjectFiles: envLimit('TEXOWL_MAX_PROJECT_FILES', 2000),
+  maxPathDepth: envLimit('TEXOWL_MAX_PATH_DEPTH', 15),
+  maxPathLength: envLimit('TEXOWL_MAX_PATH_LENGTH', 512),
+  maxSegmentLength: envLimit('TEXOWL_MAX_NAME_LENGTH', 120),
+});
+
+export const TEXT_EXTENSIONS = new Set([
+  '.tex', '.bib', '.txt', '.md', '.sty', '.cls',
+  '.bst', '.bbl', '.def', '.cfg', '.bbx', '.cbx', '.lbx',
+  '.dtx', '.ins', '.ltx', '.fd', '.clo', '.ldf', '.ist',
+]);
+// .eps: PostScript figures common in older papers and journal templates;
+// LaTeX converts them to PDF at compile time (epstopdf, restricted shell escape).
+export const BINARY_EXTENSIONS = new Set(['.pdf', '.png', '.jpg', '.jpeg', '.webp', '.eps']);
+export const ALLOWED_EXTENSIONS = new Set([...TEXT_EXTENSIONS, ...BINARY_EXTENSIONS]);
+
+export const IGNORED_BUILD_SUFFIXES = Object.freeze([
+  '.synctex.gz', '.fdb_latexmk', '.aux', '.log', '.out', '.toc',
+  '.lof', '.lot', '.fls', '.blg', '.nav', '.snm', '.vrb', '.dvi', '.xdv',
+]);
+
+export function isIgnoredBuildArtifact(filePath) {
+  const lowerName = path.basename(filePath).toLowerCase();
+  return IGNORED_BUILD_SUFFIXES.some((suffix) => lowerName.endsWith(suffix));
+}
+
+const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+const CONTROL_OR_BIDI = /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u;
+const WINDOWS_FORBIDDEN = /[<>:"|?*]/u;
+
+export function validateRelativePath(input, { kind = 'file', requireAllowedExtension = true } = {}) {
+  if (typeof input !== 'string' || input.length === 0) {
+    return { ok: false, error: 'A path is required.' };
+  }
+  if (input.includes('\\') || input.startsWith('/') || path.isAbsolute(input)) {
+    return { ok: false, error: 'Only relative project paths are allowed.' };
+  }
+
+  const normalized = input.normalize('NFC');
+  if (normalized.length > FILE_LIMITS.maxPathLength) {
+    return { ok: false, error: `Path must be ${FILE_LIMITS.maxPathLength} characters or fewer.` };
+  }
+
+  const segments = normalized.split('/');
+  if (segments.length > FILE_LIMITS.maxPathDepth) {
+    return { ok: false, error: `Folders may be at most ${FILE_LIMITS.maxPathDepth} levels deep.` };
+  }
+
+  for (const segment of segments) {
+    if (!segment || segment === '.' || segment === '..') {
+      return { ok: false, error: 'Empty, dot, and parent path segments are not allowed.' };
+    }
+    if (segment !== segment.trim() || segment.endsWith('.') || segment.length > FILE_LIMITS.maxSegmentLength) {
+      return { ok: false, error: `Each name must be trimmed and at most ${FILE_LIMITS.maxSegmentLength} characters.` };
+    }
+    if (segment.startsWith('.') || segment.startsWith('-')) {
+      return { ok: false, error: 'Names cannot begin with a dot or hyphen.' };
+    }
+    if (CONTROL_OR_BIDI.test(segment) || WINDOWS_FORBIDDEN.test(segment)) {
+      return { ok: false, error: 'The name contains unsafe or unsupported characters.' };
+    }
+    if (WINDOWS_RESERVED_NAME.test(segment) || segment.toLowerCase() === '.git') {
+      return { ok: false, error: 'That name is reserved and cannot be used.' };
+    }
+  }
+
+  const extension = kind === 'file' ? path.extname(segments.at(-1)).toLowerCase() : '';
+  if (kind === 'file' && requireAllowedExtension && !ALLOWED_EXTENSIONS.has(extension)) {
+    return {
+      ok: false,
+      error: `Unsupported file type. Allowed: ${[...ALLOWED_EXTENSIONS].join(', ')}`,
+    };
+  }
+
+  return { ok: true, path: segments.join('/'), extension };
+}
+
+export function validateTextContent(content) {
+  if (typeof content !== 'string') return 'File content must be text.';
+  const bytes = Buffer.byteLength(content, 'utf8');
+  if (bytes > FILE_LIMITS.maxTextBytes) {
+    return `Text files may be at most ${Math.floor(FILE_LIMITS.maxTextBytes / 1024 / 1024)} MB.`;
+  }
+  if (content.includes('\0')) return 'Text files cannot contain null bytes.';
+  return null;
+}
+
+export function validateFileBuffer(buffer, extension) {
+  if (!Buffer.isBuffer(buffer)) return 'Invalid upload data.';
+  const ext = extension.toLowerCase();
+
+  if (TEXT_EXTENSIONS.has(ext)) {
+    if (buffer.length > FILE_LIMITS.maxTextBytes) {
+      return `Text files may be at most ${Math.floor(FILE_LIMITS.maxTextBytes / 1024 / 1024)} MB.`;
+    }
+    if (buffer.includes(0)) return 'Text files cannot contain null bytes.';
+    try {
+      new TextDecoder('utf-8', { fatal: true }).decode(buffer);
+    } catch {
+      return 'Text files must contain valid UTF-8 text.';
+    }
+    return null;
+  }
+
+  if (buffer.length > FILE_LIMITS.maxBinaryBytes) {
+    return `Binary files may be at most ${Math.floor(FILE_LIMITS.maxBinaryBytes / 1024 / 1024)} MB.`;
+  }
+
+  const matches =
+    (ext === '.pdf' && buffer.subarray(0, 5).toString('ascii') === '%PDF-') ||
+    (ext === '.png' && buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) ||
+    ((ext === '.jpg' || ext === '.jpeg') && buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) ||
+    (ext === '.webp' && buffer.subarray(0, 4).toString('ascii') === 'RIFF' && buffer.subarray(8, 12).toString('ascii') === 'WEBP') ||
+    // Plain EPS, or a "DOS EPS binary" with a TIFF/WMF preview (C5 D0 D3 C6)
+    (ext === '.eps' && (buffer.subarray(0, 10).toString('ascii') === '%!PS-Adobe'
+      || buffer.subarray(0, 4).equals(Buffer.from([0xc5, 0xd0, 0xd3, 0xc6]))));
+
+  return matches ? null : `The file contents do not match the ${ext} extension.`;
+}
+
+export function extensionsMatch(source, target) {
+  return path.extname(source).toLowerCase() === path.extname(target).toLowerCase();
+}
+
+export function getProjectUsage(projectId) {
+  const root = projectPath(projectId);
+  let files = 0;
+  let bytes = 0;
+
+  const visit = (directory) => {
+    if (!fs.existsSync(directory)) return;
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const absolute = path.join(directory, entry.name);
+      const stat = fs.lstatSync(absolute);
+      if (stat.isSymbolicLink()) throw new Error('Symbolic links are not allowed in project storage.');
+      if (stat.isDirectory()) visit(absolute);
+      else if (stat.isFile()) {
+        files += 1;
+        bytes += stat.size;
+      }
+    }
+  };
+
+  visit(root);
+  return { files, bytes };
+}
+
+export function checkProjectCapacity(projectId, { additionalFiles = 0, additionalBytes = 0, replacedBytes = 0 } = {}) {
+  let usage;
+  try {
+    usage = getProjectUsage(projectId);
+  } catch (error) {
+    return error.message;
+  }
+  if (usage.files + additionalFiles > FILE_LIMITS.maxProjectFiles) {
+    return `Project file limit reached (${FILE_LIMITS.maxProjectFiles} files).`;
+  }
+  if (usage.bytes - replacedBytes + additionalBytes > FILE_LIMITS.maxProjectBytes) {
+    return `Project storage limit reached (${Math.floor(FILE_LIMITS.maxProjectBytes / 1024 / 1024)} MB).`;
+  }
+  return null;
+}
+
+export function safeHeaderFilename(name) {
+  return path.basename(name).replace(/["\r\n]/g, '_');
+}

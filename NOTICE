@@ -1,0 +1,64 @@
+TexOwl
+Copyright (C) 2026 Ripon Chandra Malo and Matily (https://matily.org)
+https://github.com/MatilyLabs/TexOwl
+
+USING TEXOWL IS FREE FOR EVERYONE
+You may install and use TexOwl free of charge for any purpose,
+including commercial work, teaching and research. The documents you
+write with TexOwl belong to you and are not covered by this licence.
+The conditions below apply only when you copy, modify or redistribute
+TexOwl's code.
+
+This program is free software: you can redistribute it and/or modify it
+under the terms of the GNU Affero General Public License as published by
+the Free Software Foundation, version 3 of the License only
+(SPDX-License-Identifier: AGPL-3.0-only), together with the additional
+terms below. The full licence text is in the LICENSE file.
+
+This program is distributed in the hope that it will be useful, but
+WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+or FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public
+License for more details.
+
+
+ADDITIONAL TERMS (section 7 of the GNU AGPL version 3)
+------------------------------------------------------
+
+These terms apply to every copy and every modified version of TexOwl,
+in source or object form, including software that contains any part of
+TexOwl ("covered works").
+
+1. Attribution (section 7(b)).
+   You must keep this NOTICE file, and you must keep the following
+   author attribution, unchanged, in every covered work:
+
+       Based on TexOwl by Ripon Chandra Malo and Matily
+       https://github.com/MatilyLabs/TexOwl
+
+   The attribution must appear
+   a) in the Appropriate Legal Notices of any covered work with an
+      interactive user interface (for example its "About" screen), and
+   b) in the README or main documentation distributed with the
+      covered work.
+
+2. Marking modified versions (section 7(c); see also section 5(a)).
+   A modified version must be marked as different from the original:
+   a) every file you change must carry a prominent notice saying that
+      you changed it and the date of the change, as section 5(a)
+      requires; and
+   b) you must include a file named CHANGES (or a clearly titled
+      section of your README) that describes, in plain words, what you
+      changed, added or removed compared with the original TexOwl, and
+      that links to the original source code at the address above.
+   You must not present a modified version as the original TexOwl, or
+   as made or endorsed by its author.
+
+3. Names and logos (section 7(e)).
+   This licence grants no right to use the name "TexOwl" or the TexOwl
+   logos as the name, logo or branding of a modified version or of
+   another product. You may only use the name to state truthfully that
+   your work is based on TexOwl, as term 1 requires.
+
+Under section 7, anyone who conveys a covered work must pass these terms
+on with it. They are not "further restrictions" that a recipient may
+remove.
