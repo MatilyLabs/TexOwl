@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   X, Plus, Upload, Github, ChevronRight,
   FileText, Layout, Presentation, GraduationCap, Mail, File,
@@ -12,8 +12,8 @@ import LocationPicker from './LocationPicker.jsx';
  * Create Project modal: a blank project from a template, a .zip / .tex
  * upload, or a GitHub repository.
  */
-export default function CreateProjectModal({ isOpen, onClose, onCreate, onImported }) {
-  const [step, setStep] = useState('select'); // 'select' | 'blank' | 'upload' | 'github' | 'result'
+export default function CreateProjectModal({ isOpen, initialStep = 'select', onClose, onCreate, onImported }) {
+  const [step, setStep] = useState(initialStep); // 'select' | 'blank' | 'upload' | 'github' | 'result'
   const [importResult, setImportResult] = useState(null);
   const [loading, setLoading] = useState(false);
 
@@ -21,6 +21,11 @@ export default function CreateProjectModal({ isOpen, onClose, onCreate, onImport
   const [selectedTemplate, setSelectedTemplate] = useState('article');
   const [selectedCompiler, setSelectedCompiler] = useState(DEFAULT_COMPILER);
   const [location, setLocation] = useState(null); // null: TexOwl's projects folder
+
+  // Opening straight at a step (e.g. "Import from GitHub" on the dashboard).
+  useEffect(() => {
+    if (isOpen) setStep(initialStep);
+  }, [isOpen, initialStep]);
 
   if (!isOpen) return null;
 

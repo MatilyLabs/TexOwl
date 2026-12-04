@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { useParams } from 'react-router-dom';
+import { useLocation, useParams } from 'react-router-dom';
 import SplitPane from './SplitPane.jsx';
 import Sidebar from './Sidebar.jsx';
 import LatexEditor from '../Editor/LatexEditor.jsx';
@@ -28,6 +28,7 @@ function getFileType(filePath) {
 
 export default function EditorView() {
   const { id } = useParams();
+  const location = useLocation();
   const dialog = useDialog();
   const [project, setProject] = useState(null);
   const [showProjectSettings, setShowProjectSettings] = useState(false);
@@ -88,8 +89,10 @@ export default function EditorView() {
         const proj = res.data.data;
         setProject(proj);
         const main = proj.main_file || 'main.tex';
-        setActiveFile(main);
-        setOpenTabs([main]);
+        // A file opened from the computer ("Open with TexOwl") comes in the navigation state.
+        const wanted = typeof location.state?.file === 'string' ? location.state.file : null;
+        setActiveFile(wanted || main);
+        setOpenTabs(wanted && wanted !== main ? [main, wanted] : [main]);
       })
       .catch(() => { /* project list route handles missing projects */ });
   }, [id]);
@@ -271,6 +274,16 @@ export default function EditorView() {
     }
   }, [id, activeFile, projectContentVersion, project]);
 
+  // An edit still waiting for autosave is written when the editor closes or
+  // switches project, so leaving within the autosave delay loses nothing.
+  const pendingSaveRef = useRef(null);
+  useEffect(() => () => {
+    const pending = pendingSaveRef.current;
+    pendingSaveRef.current = null;
+    if (saveTimeoutRef.current) { clearTimeout(saveTimeoutRef.current); saveTimeoutRef.current = null; }
+    if (pending) api.put(`/projects/${id}/files/${pending.path}`, { content: pending.content }).catch(() => {});
+  }, [id]);
+
   const handleContentChange = (newContent) => {
     setContent(newContent);
 
@@ -279,8 +292,10 @@ export default function EditorView() {
     const targetPath = activeFileRef.current;
 
     if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+    pendingSaveRef.current = { path: targetPath, content: newContent };
     saveTimeoutRef.current = setTimeout(() => {
       saveTimeoutRef.current = null;
+      pendingSaveRef.current = null;
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
         wsRef.current.send(JSON.stringify({
           type: 'save',

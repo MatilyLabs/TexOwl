@@ -17,6 +17,7 @@ import synctexRouter from './routes/synctex.js';
 import historyRouter from './routes/history.js';
 import texRouter from './routes/tex.js';
 import syncRouter from './routes/sync.js';
+import githubRouter from './routes/github.js';
 import { startSyncService } from './services/syncService.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import { runDoctor } from './services/doctor.js';
@@ -60,6 +61,7 @@ app.use('/api/compile', compileRouter);
 app.use('/api/templates', templatesRouter);
 app.use('/api/tex', texRouter);
 app.use('/api/sync', syncRouter);
+app.use('/api/github', githubRouter);
 
 // Mirror projects into the cloud sync folder after changes
 if (process.env.NODE_ENV !== 'test' || process.env.TEXOWL_SYNC_IN_TESTS === '1') startSyncService();

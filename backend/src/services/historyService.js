@@ -8,7 +8,7 @@ import {
   projectPath,
   repositoryPath,
 } from '../config/paths.js';
-import { validateRelativePath } from '../security/filePolicy.js';
+import { IGNORED_BUILD_SUFFIXES, validateRelativePath } from '../security/filePolicy.js';
 import { getObjectStore, getObjectStoreStatus } from './objectStore.js';
 
 const execFileAsync = promisify(execFile);
@@ -104,6 +104,21 @@ function cleanText(value, fallback, maxLength = 120) {
   return (result || fallback).slice(0, maxLength);
 }
 
+const HISTORY_EXCLUDES = [
+  '# Written by TexOwl: build files are not part of the history',
+  ...IGNORED_BUILD_SUFFIXES.map((suffix) => `*${suffix}`),
+  '',
+].join('\n');
+
+function writeHistoryExcludes(repoDir) {
+  const file = path.join(repoDir, 'info', 'exclude');
+  try {
+    if (fs.existsSync(file) && fs.readFileSync(file, 'utf8') === HISTORY_EXCLUDES) return;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, HISTORY_EXCLUDES);
+  } catch { /* history still works, just less tidy */ }
+}
+
 async function ensureRepositoryInternal(projectId) {
   if (!(await historyAvailable())) throw historyUnavailable();
   const sourceDir = projectPath(projectId);
@@ -131,6 +146,10 @@ async function ensureRepositoryInternal(projectId) {
   // machine-global line-ending conversion (especially core.autocrlf on Windows).
   await runGit(projectId, ['config', 'core.autocrlf', 'false'], { workTree: false });
   await runGit(projectId, ['config', 'core.eol', 'lf'], { workTree: false });
+
+  // Projects opened from an existing folder often hold LaTeX build files
+  // (.aux, .log, ...): keep them out of the history.
+  writeHistoryExcludes(repoDir);
 
   if (!(await hasHead(projectId))) {
     await checkpointInternal(projectId, {

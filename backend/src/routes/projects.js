@@ -17,6 +17,7 @@ import { uploadQuarantineDir } from '../config/paths.js';
 import { FILE_LIMITS } from '../security/filePolicy.js';
 import { requireLocalAction } from '../middleware/localAction.js';
 import { importGithub, importUpload } from '../services/projectImport.js';
+import { openTexFile } from '../services/openPath.js';
 
 /**
  * A compile target / main_file must stay inside the project and must not
@@ -179,6 +180,22 @@ router.post('/import/github', requireLocalAction, async (req, res, next) => {
     importReply(res, await importGithub({ url, branch, token, name, compiler, location }));
   } catch (error) {
     importFailure(res, next, error);
+  }
+});
+
+// POST /api/projects/open-file - a .tex file opened from the computer
+// ("Open with TexOwl"). { path, mode: 'auto' | 'copy' } -> { data: project, file }
+router.post('/open-file', requireLocalAction, async (req, res, next) => {
+  try {
+    const { path: filePath, mode } = req.body || {};
+    const result = await openTexFile(filePath, { mode: mode === 'copy' ? 'copy' : 'auto' });
+    if (result.opened !== 'existing') scheduleProjectSync(result.project.id);
+    res.status(result.opened === 'existing' ? 200 : 201).json({ data: result.project, file: result.file, opened: result.opened });
+  } catch (error) {
+    if (error.code === 'OPEN_AS_COPY') {
+      return res.status(409).json({ error: true, code: error.code, message: error.message, folder: error.folder, reason: error.reason });
+    }
+    next(error);
   }
 });
 

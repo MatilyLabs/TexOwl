@@ -25,6 +25,23 @@ export async function pickFolder({ title, start } = {}) {
   return invoke('pick_folder', { title: title || null, start: start || null });
 }
 
+/** Native "open file" dialog for .tex files. Returns the path, or null. */
+export async function pickTexFile() {
+  if (!isDesktop()) return null;
+  return invoke('pick_tex_file');
+}
+
+/** .tex files opened with TexOwl (double-click, "Open with") not yet handled. */
+export async function takeOpenedFiles() {
+  if (!isDesktop()) return [];
+  try { return (await invoke('take_opened_files')) || []; } catch { return []; }
+}
+
+/** Windows: Settings > Default apps at TexOwl's page. Throws elsewhere. */
+export async function openDefaultAppsSettings() {
+  return invoke('open_default_apps_settings');
+}
+
 /** { version, platform, arch, updater } in the desktop app; null in a browser. */
 export async function getAppInfo() {
   if (!isDesktop()) return null;

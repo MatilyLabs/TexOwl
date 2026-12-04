@@ -133,6 +133,25 @@ fn backend_path_env() -> Option<std::ffi::OsString> {
     std::env::join_paths(dirs).ok()
 }
 
+/// A random per-user key kept in the OS keychain (Windows Credential Manager,
+/// macOS Keychain, Secret Service on Linux). The backend encrypts the GitHub
+/// sign-in it saves on disk with it. None when no keychain is available; the
+/// backend then keeps the sign-in in memory only.
+fn vault_key() -> Option<String> {
+    let entry = keyring::Entry::new("org.matily.texowl", "vault-key").ok()?;
+    match entry.get_password() {
+        Ok(key) if key.len() == 64 && key.chars().all(|c| c.is_ascii_hexdigit()) => Some(key),
+        Ok(_) | Err(keyring::Error::NoEntry) => {
+            let mut bytes = [0u8; 32];
+            getrandom::getrandom(&mut bytes).ok()?;
+            let key: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            entry.set_password(&key).ok()?;
+            Some(key)
+        }
+        Err(_) => None,
+    }
+}
+
 fn start_backend(app: &AppHandle, port: u16, log_path: &Path) -> Result<Child, String> {
     let exe_dir = std::env::current_exe()
         .map_err(|e| e.to_string())?
@@ -168,6 +187,9 @@ fn start_backend(app: &AppHandle, port: u16, log_path: &Path) -> Result<Child, S
         .stderr(Stdio::from(log_err));
     if let Some(path) = backend_path_env() {
         cmd.env("PATH", path);
+    }
+    if let Some(key) = vault_key() {
+        cmd.env("TEXOWL_VAULT_KEY", key);
     }
     if let Some(git) = bundled_git(&resources) {
         cmd.env("GIT_EXECUTABLE", git);
@@ -311,6 +333,91 @@ fn app_info(app: AppHandle) -> AppInfo {
     }
 }
 
+/// LaTeX files the user opened with TexOwl (double-click, "Open with",
+/// dropped on the app icon) that the page has not picked up yet.
+struct OpenedFiles(Mutex<Vec<String>>);
+
+fn is_tex_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("tex") || e.eq_ignore_ascii_case("ltx"))
+        .unwrap_or(false)
+        && path.is_file()
+}
+
+/// LaTeX files among command-line arguments (Windows and Linux pass the
+/// opened file as an argument). The first argument is the program itself.
+fn tex_file_args(args: Vec<String>, cwd: Option<&Path>) -> Vec<String> {
+    args.into_iter()
+        .skip(1)
+        .filter(|arg| !arg.starts_with('-'))
+        .map(|arg| {
+            let path = PathBuf::from(arg);
+            match cwd {
+                Some(dir) if path.is_relative() => dir.join(path),
+                _ => path,
+            }
+        })
+        .filter(|path| is_tex_file(path))
+        .map(|path| plain_path(path).display().to_string())
+        .collect()
+}
+
+/// Remember opened files and tell the page; it collects them with
+/// take_opened_files (right away, or as soon as it has loaded).
+fn queue_opened_files(app: &AppHandle, files: Vec<String>) {
+    if files.is_empty() {
+        return;
+    }
+    if let Some(state) = app.try_state::<OpenedFiles>() {
+        state.0.lock().unwrap().extend(files);
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        let _ = window.eval("window.texowlFilesOpened && window.texowlFilesOpened()");
+    }
+}
+
+#[tauri::command]
+fn take_opened_files(state: tauri::State<'_, OpenedFiles>) -> Vec<String> {
+    std::mem::take(&mut *state.0.lock().unwrap())
+}
+
+/// Native "open file" dialog for .tex files; None when the user cancels.
+#[tauri::command]
+async fn pick_tex_file(app: AppHandle) -> Option<String> {
+    let mut dialog = app
+        .dialog()
+        .file()
+        .set_title("Open a LaTeX file")
+        .add_filter("LaTeX document", &["tex", "ltx"]);
+    if let Some(window) = app.get_webview_window("main") {
+        dialog = dialog.set_parent(&window);
+    }
+    dialog
+        .blocking_pick_file()
+        .and_then(|picked| picked.into_path().ok())
+        .map(|path| plain_path(path).display().to_string())
+}
+
+/// Windows: open Settings > Default apps at TexOwl's page, where the user
+/// makes TexOwl the default for .tex files (Windows lets only the user do
+/// that). Other systems: the page shows instructions instead.
+#[tauri::command]
+fn open_default_apps_settings() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        tauri_plugin_opener::open_url("ms-settings:defaultapps?registeredAppUser=TexOwl", None::<&str>)
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        Err("not available on this system".into())
+    }
+}
+
 /// Native "choose folder" dialog; None when the user cancels.
 #[tauri::command]
 async fn pick_folder(app: AppHandle, title: Option<String>, start: Option<String>) -> Option<String> {
@@ -407,16 +514,29 @@ fn main() {
 
     tauri::Builder::default()
         // A second launch focuses the open window instead of starting a
-        // second backend.
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        // second backend; a file opened that way goes to the open window.
+        .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.unminimize();
                 let _ = window.show();
                 let _ = window.set_focus();
             }
+            queue_opened_files(app, tex_file_args(args, Some(Path::new(&cwd))));
         }))
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![app_info, pick_folder, check_update, install_update])
+        .manage(OpenedFiles(Mutex::new(tex_file_args(
+            std::env::args().collect(),
+            std::env::current_dir().ok().as_deref(),
+        ))))
+        .invoke_handler(tauri::generate_handler![
+            app_info,
+            pick_folder,
+            pick_tex_file,
+            take_opened_files,
+            open_default_apps_settings,
+            check_update,
+            install_update
+        ])
         .setup(|app| {
             let handle = app.handle().clone();
             let port = pick_port();
@@ -494,9 +614,19 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("error while building TexOwl")
-        .run(|app, event| {
-            if let tauri::RunEvent::Exit = event {
-                stop_server(app);
+        .run(|app, event| match event {
+            tauri::RunEvent::Exit => stop_server(app),
+            // macOS delivers opened files as an event, at launch and later.
+            #[cfg(any(target_os = "macos", target_os = "ios"))]
+            tauri::RunEvent::Opened { urls } => {
+                let files = urls
+                    .iter()
+                    .filter_map(|url| url.to_file_path().ok())
+                    .filter(|path| is_tex_file(path))
+                    .map(|path| path.display().to_string())
+                    .collect();
+                queue_opened_files(app, files);
             }
+            _ => {}
         });
 }

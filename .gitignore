@@ -61,6 +61,8 @@ backend/data/
 data/
 data-test/
 data-test-location/
+data-test-github/
+data-test-openfile/
 uploads/
 tmp/
 *.log

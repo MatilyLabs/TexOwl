@@ -9,6 +9,9 @@ import { logger } from '../utils/logger.js';
  * shown. In production, unexpected errors (no status) keep their internal
  * details out of the reply.
  */
+// Machine-readable codes the page reacts to.
+const PUBLIC_CODES = new Set(['HISTORY_UNAVAILABLE', 'GITHUB_NOT_CONFIGURED', 'GITHUB_SIGNED_OUT']);
+
 export function errorHandler(err, req, res, _next) {
   logger.error(`[${req.method} ${req.path}] ${err.message}`);
 
@@ -17,6 +20,6 @@ export function errorHandler(err, req, res, _next) {
   res.status(status).json({
     error: err.name || 'InternalError',
     message: process.env.NODE_ENV === 'production' && !explicit ? 'Something went wrong' : err.message,
-    ...(err.code === 'HISTORY_UNAVAILABLE' ? { code: err.code } : {}),
+    ...(PUBLIC_CODES.has(err.code) ? { code: err.code } : {}),
   });
 }

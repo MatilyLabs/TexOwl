@@ -1,7 +1,9 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, CheckCircle2, ChevronRight, FileArchive, KeyRound, Loader2, Lock, Plus, Upload,
+  AlertTriangle, CheckCircle2, ChevronRight, FileArchive, Github, KeyRound, Loader2, Lock, Plus, Search, Upload,
 } from 'lucide-react';
+import { GITHUB_CHANGED, getGithubStatus, listGithubRepos } from '../../services/github.js';
+import GithubConnectDialog from '../Github/GithubConnectDialog.jsx';
 import api from '../../services/api.js';
 import { COMPILERS } from '../../../../shared/constants.js';
 import LocationPicker from './LocationPicker.jsx';
@@ -188,6 +190,27 @@ export function GithubImportStep({ onBack, onImported }) {
   const [location, setLocation] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
+  const [account, setAccount] = useState(null); // GitHub connection status
+  const [connectOpen, setConnectOpen] = useState(false);
+  const [repos, setRepos] = useState(null);
+  const [repoFilter, setRepoFilter] = useState('');
+
+  useEffect(() => {
+    const refresh = () => getGithubStatus().then(setAccount).catch(() => setAccount(null));
+    refresh();
+    window.addEventListener(GITHUB_CHANGED, refresh);
+    return () => window.removeEventListener(GITHUB_CHANGED, refresh);
+  }, []);
+
+  useEffect(() => {
+    if (!account?.connected) { setRepos(null); return; }
+    listGithubRepos().then(setRepos).catch(() => setRepos([]));
+  }, [account?.connected, account?.user?.login]);
+
+  const shownRepos = useMemo(() => {
+    const q = repoFilter.trim().toLowerCase();
+    return (repos || []).filter((r) => !q || r.fullName.toLowerCase().includes(q)).slice(0, 8);
+  }, [repos, repoFilter]);
 
   const repoGuess = url.trim().replace(/\.git$/i, '').split(/[/:]/).filter(Boolean).pop() || '';
 
@@ -221,6 +244,39 @@ export function GithubImportStep({ onBack, onImported }) {
       </div>
 
       <div className="space-y-6 flex-1">
+        {account?.connected && repos && repos.length > 0 && (
+          <div>
+            <label className={label}>Your repositories <span className="normal-case font-medium text-muted tracking-normal">(@{account.user?.login})</span></label>
+            <div className="rounded-2xl border border-line bg-panel">
+              <div className="relative border-b border-line">
+                <Search size={14} className="absolute left-4 top-1/2 -translate-y-1/2 text-muted" />
+                <input
+                  value={repoFilter}
+                  onChange={(e) => setRepoFilter(e.target.value)}
+                  placeholder="Filter repositories"
+                  className="w-full bg-transparent py-3 pl-10 pr-4 text-sm text-ink outline-none placeholder-muted"
+                />
+              </div>
+              <ul className="max-h-56 overflow-y-auto py-1">
+                {shownRepos.map((r) => (
+                  <li key={r.fullName}>
+                    <button
+                      type="button"
+                      onClick={() => { setUrl(r.url); setBranch(''); }}
+                      className={`flex w-full items-center gap-3 px-4 py-2 text-left text-sm hover:bg-sel ${url === r.url ? 'bg-sel' : ''}`}
+                    >
+                      {r.private ? <Lock size={13} className="flex-shrink-0 text-warn" /> : <Github size={13} className="flex-shrink-0 text-muted" />}
+                      <span className="min-w-0 flex-1 truncate font-mono text-ink">{r.fullName}</span>
+                      {url === r.url && <CheckCircle2 size={14} className="flex-shrink-0 text-accent" />}
+                    </button>
+                  </li>
+                ))}
+                {shownRepos.length === 0 && <li className="px-4 py-3 text-xs text-muted">No repository matches.</li>}
+              </ul>
+            </div>
+          </div>
+        )}
+
         <div>
           <label className={label}>Repository</label>
           <input
@@ -247,14 +303,29 @@ export function GithubImportStep({ onBack, onImported }) {
             className="w-full flex items-center gap-3 px-5 py-4 text-left"
           >
             <Lock size={16} className="text-muted" />
-            <span className="flex-1 text-sm font-semibold text-ink">Private repository?</span>
+            <span className="flex-1 text-sm font-semibold text-ink">
+              {account?.connected ? `Private repositories: connected as @${account.user?.login}` : 'Private repository?'}
+            </span>
             <ChevronRight size={16} className={`text-muted transition-transform ${showPrivate ? 'rotate-90' : ''}`} />
           </button>
           {showPrivate && (
             <div className="px-5 pb-5 space-y-3 text-sm text-muted">
-              <p>
-                If you have signed in to GitHub with Git on this computer (for example through GitHub Desktop or Git Credential Manager), it just works. Otherwise paste an access token:
-              </p>
+              {account?.connected ? (
+                <p>TexOwl uses your GitHub account for this download. To use a different account for this one repository, paste an access token:</p>
+              ) : account?.configured ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setConnectOpen(true)}
+                    className="flex w-full items-center justify-center gap-2 rounded-xl bg-ink px-4 py-2.5 text-sm font-bold text-panel hover:opacity-90"
+                  >
+                    <Github size={16} /> Connect GitHub
+                  </button>
+                  <p>Or paste an access token for this download only:</p>
+                </>
+              ) : (
+                <p>Paste an access token:</p>
+              )}
               <div className="relative">
                 <KeyRound size={16} className="absolute left-4 top-1/2 -translate-y-1/2 text-muted" />
                 <input
@@ -288,6 +359,7 @@ export function GithubImportStep({ onBack, onImported }) {
       </div>
 
       <SubmitBar onClick={submit} disabled={!url.trim()} busy={busy} busyLabel="Importing…">Import repository</SubmitBar>
+      <GithubConnectDialog open={connectOpen} onClose={() => setConnectOpen(false)} onConnected={setAccount} />
     </div>
   );
 }

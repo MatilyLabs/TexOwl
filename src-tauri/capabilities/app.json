@@ -1,15 +1,22 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "texowl-app",
-  "description": "TexOwl's web app, served by its own backend on 127.0.0.1, may pick folders and check for updates.",
-  "windows": ["main"],
+  "description": "TexOwl's web app, served by its own backend on 127.0.0.1, may pick folders and files, receive opened .tex files, and check for updates.",
+  "windows": [
+    "main"
+  ],
   "remote": {
-    "urls": ["http://127.0.0.1:*"]
+    "urls": [
+      "http://127.0.0.1:*"
+    ]
   },
   "permissions": [
     "allow-app-info",
     "allow-pick-folder",
     "allow-check-update",
-    "allow-install-update"
+    "allow-install-update",
+    "allow-pick-tex-file",
+    "allow-take-opened-files",
+    "allow-open-default-apps-settings"
   ]
 }

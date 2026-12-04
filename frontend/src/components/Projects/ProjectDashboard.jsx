@@ -1,11 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useOutletContext } from 'react-router-dom';
 import {
-  ArrowRight, Copy, Edit, FileText, PlusCircle, Trash2,
+  ArrowRight, Copy, Edit, FileText, FolderOpen, Github, PlusCircle, Trash2,
 } from 'lucide-react';
 import api from '../../services/api.js';
-import SetupGuide from '../Setup/SetupGuide.jsx';
 import { useDialog } from '../Common/DialogProvider.jsx';
+import { isFromGithub } from '../../services/github.js';
 
 // Name | Last modified | Compiler | actions — fixed side columns keep every row aligned.
 // Breakpoints are one step later than usual because the sidebar takes 16rem of the window.
@@ -39,7 +39,7 @@ const SORTS = {
  * mode "all" (All Projects) shows every project with sorting. A search
  * from the top bar always shows every match.
  */
-export default function ProjectDashboard({ mode = 'recent' }) {
+export default function ProjectDashboard({ mode = 'recent', onLoaded }) {
   const dialog = useDialog();
   const navigate = useNavigate();
   const { query, openCreate } = useOutletContext();
@@ -51,7 +51,11 @@ export default function ProjectDashboard({ mode = 'recent' }) {
 
   useEffect(() => {
     api.get('/projects')
-      .then((res) => setProjects(res.data.data || []))
+      .then((res) => {
+        const list = res.data.data || [];
+        setProjects(list);
+        onLoaded?.(list);
+      })
       .catch((err) => console.error('Failed to load projects', err))
       .finally(() => setLoading(false));
   }, []);
@@ -92,7 +96,11 @@ export default function ProjectDashboard({ mode = 'recent' }) {
     if (!confirmed) return;
     try {
       await api.delete(`/projects/${project.id}`);
-      setProjects((current) => current.filter((p) => p.id !== project.id));
+      setProjects((current) => {
+        const next = current.filter((p) => p.id !== project.id);
+        onLoaded?.(next);
+        return next;
+      });
     } catch (err) {
       await dialog.alert({ title: 'Project not deleted', message: err.response?.data?.message || 'TexOwl could not delete this project.', tone: 'danger' });
     }
@@ -113,8 +121,6 @@ export default function ProjectDashboard({ mode = 'recent' }) {
 
   return (
     <>
-      {mode === 'recent' && <SetupGuide />}
-
       <div className="bg-panel rounded-xl border border-line p-6 flex flex-col">
         <div className="flex justify-between items-center gap-4 mb-6">
           <h2 className="font-bold text-ink">{title}</h2>
@@ -164,7 +170,11 @@ export default function ProjectDashboard({ mode = 'recent' }) {
                       <FileText size={16} />
                     </div>
                     <div className="min-w-0">
-                      <p className="font-bold text-ink text-sm truncate">{proj.name}</p>
+                      <p className="flex items-center gap-1.5 font-bold text-ink text-sm">
+                        <span className="truncate">{proj.name}</span>
+                        {isFromGithub(proj) && <Github size={12} className="flex-shrink-0 text-muted" aria-label="Imported from GitHub" />}
+                        {proj.location && <FolderOpen size={12} className="flex-shrink-0 text-muted" aria-label="Saved in your own folder" />}
+                      </p>
                       {proj.description && <p className="text-xs text-muted truncate" title={proj.description}>{proj.description}</p>}
                     </div>
                   </div>

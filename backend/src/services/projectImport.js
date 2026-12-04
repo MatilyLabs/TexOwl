@@ -21,6 +21,7 @@ import {
 import { getFileType } from '../utils/fileHelpers.js';
 import { ensureProjectHistory, removeProjectHistory } from './historyService.js';
 import { COMPILERS } from '../../../shared/constants.js';
+import { getToken as getGithubToken } from './githubAccount.js';
 
 const execFileAsync = promisify(execFile);
 const GIT = process.env.GIT_EXECUTABLE || 'git';
@@ -312,7 +313,7 @@ function walkFiles(root) {
   return out;
 }
 
-function gitError(stderr, source, hasToken) {
+function gitError(stderr, source, auth) {
   const text = String(stderr || '');
   if (/Remote branch .* not found|couldn't find remote ref/i.test(text)) {
     return fail(400, `The branch "${source.ref}" does not exist in ${source.owner}/${source.repo}.`);
@@ -321,9 +322,11 @@ function gitError(stderr, source, hasToken) {
     return fail(503, 'TexOwl could not reach github.com. Check your internet connection.');
   }
   if (/not found|could not read Username|Authentication failed|terminal prompts disabled|403|401/i.test(text)) {
-    return fail(404, hasToken
+    return fail(404, auth === 'token'
       ? `GitHub did not allow access to ${source.owner}/${source.repo} with that token. Check the name, and that the token can read this repository's contents.`
-      : `${source.owner}/${source.repo} was not found. If it is private, add an access token, or sign in to GitHub with Git on this computer.`);
+      : auth === 'account'
+        ? `${source.owner}/${source.repo} was not found, or your GitHub account cannot read it. Check the name, and that the repository's organisation allows TexOwl.`
+        : `${source.owner}/${source.repo} was not found. If it is private, connect your GitHub account in TexOwl or add an access token.`);
   }
   return fail(502, `Git could not download the repository. ${text.split('\n').filter(Boolean).slice(-1)[0] || ''}`.trim());
 }
@@ -331,8 +334,11 @@ function gitError(stderr, source, hasToken) {
 /** Shallow clone (latest commit only) into a temp folder, then import. */
 export async function importGithub({ url, branch, token, name, compiler, location }) {
   const source = parseGithubSource(url, branch);
-  const secret = String(token || '').trim();
-  if (secret && !TOKEN.test(secret)) throw fail(400, 'That does not look like a GitHub access token.');
+  const pasted = String(token || '').trim();
+  if (pasted && !TOKEN.test(pasted)) throw fail(400, 'That does not look like a GitHub access token.');
+  // A pasted token wins; otherwise use the connected GitHub account, if any.
+  const accountToken = pasted ? null : getGithubToken();
+  const secret = pasted || accountToken || '';
 
   fs.mkdirSync(importTempDir, { recursive: true });
   const work = fs.mkdtempSync(path.join(importTempDir, 'gh-'));
@@ -345,7 +351,7 @@ export async function importGithub({ url, branch, token, name, compiler, locatio
       GIT_LFS_SKIP_SMUDGE: '1',
     };
     if (secret) {
-      // Passed in the environment (not argv), used for this download only, never stored.
+      // Passed in the environment (not argv), for this download only.
       const basic = Buffer.from(`x-access-token:${secret}`).toString('base64');
       Object.assign(env, {
         GIT_CONFIG_COUNT: '2',
@@ -367,7 +373,7 @@ export async function importGithub({ url, branch, token, name, compiler, locatio
     } catch (e) {
       if (e.code === 'ENOENT') throw fail(500, 'Git is not installed, so TexOwl cannot download repositories.');
       if (e.killed) throw fail(504, 'Downloading the repository took longer than 3 minutes.');
-      throw gitError(secret ? String(e.stderr || '').split(secret).join('***') : e.stderr, source, Boolean(secret));
+      throw gitError(secret ? String(e.stderr || '').split(secret).join('***') : e.stderr, source, pasted ? 'token' : accountToken ? 'account' : null);
     }
     const { stdout: head } = await execFileAsync(GIT, ['-C', dest, 'rev-parse', '--short', 'HEAD'], { windowsHide: true });
     const { stdout: refName } = await execFileAsync(GIT, ['-C', dest, 'rev-parse', '--abbrev-ref', 'HEAD'], { windowsHide: true });

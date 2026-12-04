@@ -69,6 +69,11 @@ export default function MainLayout() {
   const { isDark, toggleTheme } = useTheme();
   const [query, setQuery] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
+  const [createStep, setCreateStep] = useState('select');
+  const openCreate = (step = 'select') => {
+    setCreateStep(typeof step === 'string' ? step : 'select');
+    setCreateOpen(true);
+  };
   const updateVersion = useAvailableUpdate();
   const [sidebarOpen, setSidebarOpen] = useState(() => {
     try { return localStorage.getItem(SIDEBAR_KEY) !== '0'; } catch { return true; }
@@ -111,7 +116,7 @@ export default function MainLayout() {
 
           <nav className="flex-1 mt-4 px-4" aria-label="Main">
             <button
-              onClick={() => setCreateOpen(true)}
+              onClick={() => openCreate()}
               className="w-full flex items-center gap-3 px-4 py-3 bg-accent text-accent-ink hover:bg-accent-hi transition-colors rounded-xl font-bold shadow-lg shadow-accent/10"
             >
               <PlusCircle size={20} />
@@ -186,7 +191,7 @@ export default function MainLayout() {
               )}
             </div>
             <Suspense fallback={<PageFallback />}>
-              <Outlet context={{ query, setQuery, openCreate: () => setCreateOpen(true) }} />
+              <Outlet context={{ query, setQuery, openCreate }} />
             </Suspense>
           </div>
         </main>
@@ -194,6 +199,7 @@ export default function MainLayout() {
 
       <CreateProjectModal
         isOpen={createOpen}
+        initialStep={createStep}
         onClose={() => setCreateOpen(false)}
         onCreate={createProject}
         onImported={(project) => navigate(`/app/editor/${project.id}`)}

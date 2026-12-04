@@ -12,6 +12,10 @@ export const LATEX_TIMEOUT = 60000;          // 60 seconds
 export const MAX_CONCURRENT_COMPILES = 2;
 export const COMPILE_LOG_MAX_LENGTH = 5000;  // chars stored in DB
 
+// "Sign in with GitHub": Client ID of the TexOwl OAuth App (device flow
+// enabled). A Client ID is public, not a secret. Empty: sign-in is hidden.
+export const GITHUB_CLIENT_ID = 'Ov23livVrrMzVSzjZ9qB';
+
 // Supported compilers
 export const COMPILERS = ['pdflatex', 'xelatex', 'lualatex'];
 export const DEFAULT_COMPILER = 'pdflatex';

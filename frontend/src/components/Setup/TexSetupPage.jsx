@@ -6,12 +6,10 @@ import {
 } from 'lucide-react';
 import { useSettingsStore } from '../../store/settingsStore.js';
 import JobConsole from './JobConsole.jsx';
-import { SETUP_SEEN_KEY } from './SetupGuide.jsx';
 import {
   errorMessage, fetchTexStatus, startCommonPackages, startPackageInstall, startTexFix, startTexInstall, useTexJob,
 } from './texApi.js';
 
-const markSetupSeen = () => { try { localStorage.setItem(SETUP_SEEN_KEY, '1'); } catch { /* ignore */ } };
 
 const copyText = (text) => navigator.clipboard?.writeText(text).catch(() => {});
 
@@ -360,7 +358,7 @@ export default function TexSetupPage() {
   useEffect(() => { check(false); }, [check]);
 
   const job = useTexJob(jobId, { onDone: (j) => { if (j.status === 'succeeded') check(true); } });
-  const start = () => { markSetupSeen(); navigate('/app/dashboard'); };
+  const start = () => navigate('/app/dashboard');
 
   return (
     <div className="space-y-6">

@@ -1,12 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  AlertTriangle, Bug, CheckCircle2, Download, ExternalLink, Github, Heart, Lightbulb, Loader2,
-  RefreshCw, Scale, Star,
+  AlertTriangle, Bug, CheckCircle2, Download, ExternalLink, FileText, Github, Heart, Lightbulb, Loader2,
+  RefreshCw, Scale, Settings, Star,
 } from 'lucide-react';
 import TexOwlLogo from '../Brand/TexOwlLogo.jsx';
 import {
   APP_VERSION, BUG_URL, FEATURE_URL, RELEASES_URL, REPO_URL,
-  checkForUpdate, getAppInfo, installUpdate, isDesktop, openExternal,
+  checkForUpdate, getAppInfo, installUpdate, isDesktop, openDefaultAppsSettings, openExternal,
 } from '../../services/desktop.js';
 
 const PLATFORM = { windows: 'Windows', macos: 'macOS', linux: 'Linux' };
@@ -25,6 +25,51 @@ function LinkCard({ icon: Icon, title, text, href, tint = 'text-accent' }) {
         <span className="mt-1 block text-xs leading-5 text-muted">{text}</span>
       </span>
     </button>
+  );
+}
+
+/** How to make TexOwl the app that opens .tex files, for this system. */
+function FileAssociationCard({ platform }) {
+  const [failed, setFailed] = useState(false);
+  const steps = {
+    windows: [
+      'TexOwl is already in the "Open with" menu of every .tex file.',
+      'To open .tex files with TexOwl on double-click, choose TexOwl for .tex in Default apps.',
+    ],
+    macos: [
+      'In Finder, select any .tex file and choose File → Get Info.',
+      'Under "Open with", choose TexOwl, then click "Change All…".',
+    ],
+    linux: [
+      'Right-click any .tex file and choose Open With → TexOwl.',
+      'Tick "Always use for this file type", or set it in the file manager under Properties → Open With.',
+    ],
+  }[platform] || [];
+
+  return (
+    <section className="rounded-2xl border border-line bg-panel p-6">
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+        <div className="flex items-start gap-3">
+          <span className="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-xl bg-sel text-accent"><FileText size={20} /></span>
+          <div>
+            <h2 className="font-bold text-ink">Open .tex files with TexOwl</h2>
+            <p className="mt-1 text-sm text-muted">Double-click a .tex file, or right-click it and choose Open with → TexOwl. Its folder opens as a project, edited where it is.</p>
+            <ol className="mt-3 list-decimal space-y-1 pl-5 text-sm text-muted">
+              {steps.map((step) => <li key={step}>{step}</li>)}
+            </ol>
+            {failed && <p className="mt-2 text-xs text-warn">Settings did not open. Open Settings → Apps → Default apps and search for TexOwl.</p>}
+          </div>
+        </div>
+        {platform === 'windows' && (
+          <button
+            onClick={() => openDefaultAppsSettings().catch(() => setFailed(true))}
+            className="inline-flex flex-shrink-0 items-center gap-2 self-start rounded-lg border border-line px-4 py-2 text-sm font-semibold text-ink hover:bg-sel"
+          >
+            <Settings size={14} /> Open Default apps
+          </button>
+        )}
+      </div>
+    </section>
   );
 }
 
@@ -170,6 +215,9 @@ export default function AboutPage() {
             text="Release notes for every version of TexOwl." />
         </div>
       </section>
+
+      {/* Open .tex files with TexOwl */}
+      {desktop && info && <FileAssociationCard platform={info.platform} />}
 
       {/* Legal notices (AGPL section 5(d)) */}
       <section className="rounded-2xl border border-line bg-panel p-6 text-sm text-muted">

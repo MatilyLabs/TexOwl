@@ -62,6 +62,9 @@ export function registerProjectLocation(projectId, folder) {
   else customRoots.delete(projectId);
 }
 
+/** [projectId, folder] for every project kept in a folder the user chose. */
+export const customProjectFolders = () => [...customRoots.entries()];
+
 /** True when the project's files live in a folder the user chose. */
 export const hasCustomLocation = (projectId) => customRoots.has(projectId);
 

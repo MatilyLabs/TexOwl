@@ -66,6 +66,19 @@
         "sidebarImage": "installer/sidebar.bmp",
         "startMenuFolder": "TexOwl"
       }
-    }
+    },
+    "fileAssociations": [
+      {
+        "ext": [
+          "tex",
+          "ltx"
+        ],
+        "name": "LaTeX document",
+        "description": "LaTeX document",
+        "role": "Editor",
+        "mimeType": "text/x-tex",
+        "rank": "Default"
+      }
+    ]
   }
 }
