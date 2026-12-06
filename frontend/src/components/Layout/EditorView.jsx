@@ -82,6 +82,11 @@ export default function EditorView() {
     activeFileRef.current = activeFile;
   }, [activeFile]);
 
+  // The file whose text `content` holds right now. It is null while a file
+  // is loading (when `content` still holds the previous file) and after a
+  // failed load, so that text is never saved under another file's name.
+  const contentPathRef = useRef(null);
+
   // Load project metadata (main_file, compiler, name)
   useEffect(() => {
     api.get(`/projects/${id}`)
@@ -259,14 +264,24 @@ export default function EditorView() {
     setLastSaved(null);
     setFileSrc(null); // Reset binary src
 
+    contentPathRef.current = null;
     if (fileType === 'text') {
-      api.get(`/projects/${id}/files/${activeFile}`)
-        .then(res => setContent(res.data.data))
+      const requested = activeFile;
+      // A response for a file the user has already left is dropped: its text
+      // must not appear (and then be saved) under the file now open.
+      const stillWanted = () => activeFileRef.current === requested;
+      api.get(`/projects/${id}/files/${requested}`)
+        .then(res => {
+          if (!stillWanted()) return;
+          contentPathRef.current = requested;
+          setContent(res.data.data);
+        })
         .catch(err => {
-          console.error(`Failed to load ${activeFile}`, err);
+          if (!stillWanted()) return;
+          console.error(`Failed to load ${requested}`, err);
           setContent('% Error: Could not load file from server.');
         })
-        .finally(() => setLoading(false));
+        .finally(() => { if (stillWanted()) setLoading(false); });
     } else {
       // For image/pdf: build a direct URL to serve from backend
       setFileSrc(`${api.defaults.baseURL}/projects/${id}/files/${activeFile}`);
@@ -290,6 +305,9 @@ export default function EditorView() {
     // Capture the target path NOW; by the time the debounce fires the user
     // may have switched files, and this content must never follow them.
     const targetPath = activeFileRef.current;
+    // Text that does not belong to the open file (still loading, or the
+    // load-error placeholder) is never saved.
+    if (contentPathRef.current !== targetPath) return;
 
     if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
     pendingSaveRef.current = { path: targetPath, content: newContent };
@@ -316,8 +334,10 @@ export default function EditorView() {
 
     // Save the buffer first, but only if a TEXT file is active (with an
     // image/PDF open, `content` still holds the previous text file).
+    // Right after switching files `content` can still hold the previous
+    // file, so save only when it belongs to the active one.
     const isTextActive = getFileType(activeFile) === 'text';
-    if (isTextActive) {
+    if (isTextActive && contentPathRef.current === activeFile) {
       try {
         await api.put(`/projects/${id}/files/${activeFile}`, { content });
       } catch (e) { /* autosave likely already caught it */ }
@@ -428,6 +448,7 @@ export default function EditorView() {
 
   const handleSave = async () => {
     if (getFileType(activeFile) !== 'text') return;
+    if (contentPathRef.current !== activeFile) return; // still loading: nothing of this file to save
     try {
       await api.put(`/projects/${id}/files/${activeFile}`, { content });
       setLastSaved(new Date().toISOString());
