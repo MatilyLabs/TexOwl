@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useMemo, useCallback, useRef } from 'react';
 import api from '../../services/api.js';
+import { projectFileUrl } from '../../services/files.js';
 import ContextMenu from '../Common/ContextMenu.jsx';
 import { useDialog } from '../Common/DialogProvider.jsx';
 import {
@@ -395,7 +396,7 @@ export default function Sidebar({
     const dir = node.path.includes('/') ? node.path.slice(0, node.path.lastIndexOf('/')) : '';
     const newPath = dir ? `${dir}/${newName}` : newName;
     try {
-      await api.patch(`/projects/${projectId}/files/${node.path}/move`, { newPath });
+      await api.patch(`${projectFileUrl(projectId, node.path)}/move`, { newPath });
       onFileRenamed?.(node.path, newPath, node.type === 'folder');
       fetchTree();
     } catch (err) {
@@ -413,7 +414,7 @@ export default function Sidebar({
     });
     if (!confirmed) return;
     try {
-      await api.delete(`/projects/${projectId}/files/${node.path}`);
+      await api.delete(projectFileUrl(projectId, node.path));
       onFileDeleted?.(node.path, node.type === 'folder');
       fetchTree();
     } catch (err) {
@@ -422,7 +423,7 @@ export default function Sidebar({
   }, [dialog, projectId, fetchTree, onFileDeleted]);
 
   const handleDownload = useCallback((node) => {
-    window.open(`${api.defaults.baseURL}/projects/${projectId}/files/${node.path}?download=1`, '_blank');
+    window.open(`${api.defaults.baseURL}${projectFileUrl(projectId, node.path)}?download=1`, '_blank');
   }, [projectId]);
 
   const handleMove = useCallback(async (filePath, targetFolder) => {
@@ -430,7 +431,7 @@ export default function Sidebar({
     const newPath = targetFolder ? `${targetFolder}/${fileName}` : fileName;
     if (newPath === filePath) return;
     try {
-      await api.patch(`/projects/${projectId}/files/${filePath}/move`, { newPath });
+      await api.patch(`${projectFileUrl(projectId, filePath)}/move`, { newPath });
       onFileRenamed?.(filePath, newPath, false);
       fetchTree();
     } catch (err) {

@@ -7,7 +7,7 @@ import rateLimit from 'express-rate-limit';
 export const compileLimiter = rateLimit({
   windowMs: 60 * 1000,  // 1 minute
   max: 10,
-  message: { error: 'Too many compilation requests. Please wait a moment.' },
+  message: { error: true, message: 'Too many compile requests in the last minute. Wait a few seconds and compile again.' },
   standardHeaders: true,
   legacyHeaders: false,
 });
@@ -19,6 +19,7 @@ export const compileLimiter = rateLimit({
 export const apiLimiter = rateLimit({
   windowMs: 60 * 1000,
   max: 100,
+  message: { error: true, message: 'Too many requests in the last minute. Wait a few seconds and try again.' },
   standardHeaders: true,
   legacyHeaders: false,
 });

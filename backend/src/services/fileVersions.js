@@ -1,0 +1,52 @@
+import fs from 'fs';
+
+// Edit-conflict detection for text files.
+//
+// Every load hands the editor a version (a hash of the text). A save carries
+// the version the editor started from plus an id for that editor window. The
+// save is refused when the file on disk has since been changed by anyone else:
+// another window, another program, or a delete. A window may always overwrite
+// what it wrote itself, so its own saves can overlap in flight without false
+// alarms.
+
+// cyrb53: a fast 53-bit string hash (not for security, only change detection).
+export function contentVersion(text) {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+}
+
+// absolute path -> { clientId, version } of the last save through TexOwl
+const lastWriter = new Map();
+
+/**
+ * Decide whether a save may go ahead.
+ * Returns null when it may, or { reason: 'changed' | 'deleted', message }.
+ * Saves without a baseVersion (older clients, scripts) are never refused.
+ */
+export function checkSaveConflict(absolutePath, { baseVersion, clientId, content, force }) {
+  if (force || baseVersion == null) return null;
+  if (!fs.existsSync(absolutePath)) {
+    return { reason: 'deleted', message: 'This file was deleted or renamed outside this window.' };
+  }
+  const current = contentVersion(fs.readFileSync(absolutePath, 'utf8'));
+  if (current === baseVersion) return null;
+  if (current === contentVersion(content)) return null; // same text already on disk
+  const writer = lastWriter.get(absolutePath);
+  if (clientId && writer && writer.clientId === clientId && writer.version === current) return null;
+  return { reason: 'changed', message: 'This file was changed in another window or program.' };
+}
+
+/** Record a successful save and return the new version. */
+export function recordSave(absolutePath, { clientId, content }) {
+  const version = contentVersion(content);
+  lastWriter.set(absolutePath, { clientId: clientId || null, version });
+  return version;
+}

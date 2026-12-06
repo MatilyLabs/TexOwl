@@ -14,7 +14,7 @@ import { TEMPLATES, COMPILERS } from '../../../shared/constants.js';
 import { ensureProjectHistory, removeProjectHistory } from '../services/historyService.js';
 import multer from 'multer';
 import { uploadQuarantineDir } from '../config/paths.js';
-import { FILE_LIMITS } from '../security/filePolicy.js';
+import { FILE_LIMITS, uploadedFileName } from '../security/filePolicy.js';
 import { requireLocalAction } from '../middleware/localAction.js';
 import { importGithub, importUpload } from '../services/projectImport.js';
 import { openTexFile } from '../services/openPath.js';
@@ -56,8 +56,9 @@ const localWhenLocation = (req, res, next) => (
 // POST /api/projects - create from template, optionally in a chosen folder
 router.post('/', localWhenLocation, async (req, res, next) => {
   const { name, template, compiler, location } = req.body;
-  if (!name || !name.trim()) {
-    return res.status(400).json({ error: true, message: 'Project name is required' });
+  const nameError = projectNameError(name);
+  if (nameError) {
+    return res.status(400).json({ error: true, message: nameError });
   }
 
   const id = uuidv4();
@@ -158,7 +159,7 @@ router.post('/import/upload', requireLocalAction, (req, res, next) => {
       if (!req.file) return res.status(400).json({ error: true, message: 'Choose a .zip file to upload.' });
       const buffer = fs.readFileSync(stored);
       const result = await importUpload({
-        fileName: req.file.originalname,
+        fileName: uploadedFileName(req.file.originalname),
         buffer,
         name: req.body.name,
         compiler: req.body.compiler,
@@ -200,8 +201,21 @@ router.post('/open-file', requireLocalAction, async (req, res, next) => {
 });
 
 // PUT /api/projects/:id - update name/description/compiler/main_file
+const MAX_PROJECT_NAME = 200;
+const projectNameError = (name) => {
+  if (typeof name !== 'string' || !name.trim()) return 'Project name is required';
+  if (name.trim().length > MAX_PROJECT_NAME) return `Project name must be at most ${MAX_PROJECT_NAME} characters`;
+  return null;
+};
+
 router.put('/:id', validateProject, (req, res, next) => {
-  const { name, description, compiler, main_file } = req.body;
+  const { description, compiler, main_file } = req.body;
+  let { name } = req.body;
+  if (name != null) {
+    const nameError = projectNameError(name);
+    if (nameError) return res.status(400).json({ error: true, message: nameError });
+    name = name.trim();
+  }
   if (compiler != null && !COMPILERS.includes(compiler)) {
     return res.status(400).json({ error: true, message: 'Unknown compiler' });
   }
@@ -321,6 +335,8 @@ router.get('/:id/pdf', validateProject, (req, res) => {
   const scope = typeof req.query.scope === 'string' && req.query.scope ? req.query.scope : null;
   const pdfPath = getOutputPdfPath(req.project.id, target, { draft, scope });
   if (!pdfPath) {
+    // The viewer asks with ?optional=1: "no PDF yet" is normal there, not an error.
+    if (req.query.optional === '1') return res.status(204).end();
     return res.status(404).json({ error: true, message: 'PDF not found. Please compile the project first.' });
   }
 

@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useRef, useImperativeHandle, forwardRef, useState } from 'react';
-import { EditorState, Annotation, Compartment } from "@codemirror/state";
-import { EditorView, keymap, lineNumbers } from "@codemirror/view";
+import { EditorState, Annotation, Compartment, StateEffect, StateField } from "@codemirror/state";
+import { Decoration, EditorView, keymap, lineNumbers } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, redo, undo } from "@codemirror/commands";
-import { openSearchPanel } from "@codemirror/search";
+import { openSearchPanel, searchKeymap } from "@codemirror/search";
 import { useSettingsStore } from '../../store/settingsStore';
 import { duskNight, duskLight } from "./extensions/editorTheme.js";
 import { languageForFile } from "./extensions/latexLanguage.js";
@@ -25,6 +25,37 @@ import {
 // the update listener can tell them apart from real user edits.
 const programmaticChange = Annotation.define();
 
+// SyncTeX target line: a teal band that marks where a PDF double-click
+// landed, then fades. Cleared when another file's text is loaded.
+const SYNC_LINE_MS = 4000;
+const setSyncLine = StateEffect.define(); // value: line start position, or null to clear
+const syncLineMark = Decoration.line({ class: 'cm-sync-line' });
+const syncLineField = StateField.define({
+  create: () => Decoration.none,
+  update(marks, tr) {
+    if (tr.docChanged && tr.annotation(programmaticChange)) return Decoration.none;
+    let next = marks.map(tr.changes);
+    for (const effect of tr.effects) {
+      if (effect.is(setSyncLine)) {
+        next = effect.value == null ? Decoration.none : Decoration.set([syncLineMark.range(effect.value)]);
+      }
+    }
+    return next;
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
+const syncLineTheme = EditorView.baseTheme({
+  '.cm-line.cm-sync-line': {
+    animation: `cm-sync-line-flash ${SYNC_LINE_MS}ms ease-out forwards`,
+  },
+  '@keyframes cm-sync-line-flash': {
+    '0%': { backgroundColor: 'rgba(47, 191, 160, 0.42)', boxShadow: 'inset 4px 0 0 #2FBFA0' },
+    '12%': { backgroundColor: 'rgba(47, 191, 160, 0.3)', boxShadow: 'inset 4px 0 0 #2FBFA0' },
+    '75%': { backgroundColor: 'rgba(47, 191, 160, 0.28)', boxShadow: 'inset 4px 0 0 #2FBFA0' },
+    '100%': { backgroundColor: 'rgba(47, 191, 160, 0)', boxShadow: 'inset 4px 0 0 rgba(47, 191, 160, 0)' },
+  },
+});
+
 const LatexEditor = forwardRef(({
   value, onChange, onJumpToPdf, completionIndex, activeFile,
 }, ref) => {
@@ -36,8 +67,20 @@ const LatexEditor = forwardRef(({
   const completionSourceRef = useRef(null);
   const [contextMenu, setContextMenu] = useState(null);
   const languageRef = useRef(new Compartment());
+  // Settings live in compartments, so changing them reconfigures the editor
+  // in place and keeps the undo history.
+  const themeCompartment = useRef(new Compartment());
+  const fontCompartment = useRef(new Compartment());
+  const wrapCompartment = useRef(new Compartment());
+  const syncLineTimerRef = useRef(null);
   const activeFileRef = useRef(activeFile);
   activeFileRef.current = activeFile;
+  const settingsRef = useRef({ theme, fontSize, wordWrap });
+  settingsRef.current = { theme, fontSize, wordWrap };
+  // Each file keeps its own editor state (text, cursor, undo history) while
+  // it is open in this window; `docPathRef` names the file the view shows.
+  const docPathRef = useRef(null);
+  const fileStatesRef = useRef(new Map());
 
   completionIndexRef.current = { ...(completionIndex || {}), activeFile };
   if (!completionSourceRef.current) {
@@ -182,7 +225,7 @@ const LatexEditor = forwardRef(({
       });
       view.focus();
     },
-    // Scroll to a 1-indexed line number
+    // Scroll to a 1-indexed line number and mark it (SyncTeX jumps)
     scrollToLine: (lineNum) => {
       if (!viewRef.current) return;
       const view = viewRef.current;
@@ -191,32 +234,42 @@ const LatexEditor = forwardRef(({
       const lineInfo = doc.line(clampedLine);
       view.dispatch({
         selection: { anchor: lineInfo.from, head: lineInfo.from },
-        scrollIntoView: true,
-        effects: EditorView.scrollIntoView(lineInfo.from, { y: 'start', yMargin: 80 })
+        effects: [
+          setSyncLine.of(null), // restart the flash when the same line is hit again
+          EditorView.scrollIntoView(lineInfo.from, { y: 'center' }),
+        ],
       });
+      view.dispatch({ effects: setSyncLine.of(lineInfo.from) });
+      clearTimeout(syncLineTimerRef.current);
+      syncLineTimerRef.current = setTimeout(() => {
+        if (viewRef.current === view) view.dispatch({ effects: setSyncLine.of(null) });
+      }, SYNC_LINE_MS + 100);
       view.focus();
     }
   }), [runEditorCommand]);
 
-  useEffect(() => {
-    if (!editorRef.current) return;
+  useEffect(() => () => clearTimeout(syncLineTimerRef.current), []);
 
-    const baseTheme = EditorView.theme({
-      "&": { fontSize: `${fontSize}px` }
-    });
+  const themeExtension = (name) => (name === 'light' ? duskLight : duskNight);
+  const fontExtension = (size) => EditorView.theme({ "&": { fontSize: `${size}px` } });
+  const wrapExtension = (on) => (on ? EditorView.lineWrapping : []);
 
-    const extensions = [
+  // Everything an editor state needs; compartments start at the current settings.
+  const buildExtensions = (filePath) => {
+    const { theme: t, fontSize: f, wordWrap: w } = settingsRef.current;
+    return [
       lineNumbers(),
       history(),
       keymap.of([
         { key: 'Enter', run: closeEnvironmentOnEnter },
         ...defaultKeymap,
         ...historyKeymap,
+        ...searchKeymap,
         { key: 'Mod-Shift-l', run: openLintPanel },
         { key: 'F8', run: nextDiagnostic },
       ]),
-      baseTheme,
-      languageRef.current.of(languageForFile(activeFileRef.current)),
+      fontCompartment.current.of(fontExtension(f)),
+      languageRef.current.of(languageForFile(filePath)),
       autocompletion({
         override: [completionSourceRef.current],
         activateOnTyping: true,
@@ -226,6 +279,8 @@ const LatexEditor = forwardRef(({
       bracketMatching(),
       latexSyntaxLinter,
       lintGutter(),
+      syncLineField,
+      syncLineTheme,
       EditorView.updateListener.of((update) => {
         if (!update.docChanged || !onChangeRef.current) return;
         // Skip our own programmatic syncs — reporting them as edits would
@@ -237,55 +292,90 @@ const LatexEditor = forwardRef(({
         if (!isProgrammatic) {
           onChangeRef.current(update.state.doc.toString());
         }
-      })
+      }),
+      themeCompartment.current.of(themeExtension(t)),
+      wrapCompartment.current.of(wrapExtension(w)),
     ];
+  };
 
-    extensions.push(theme === 'light' ? duskLight : duskNight);
+  // Bring a state made earlier up to the current settings and file type.
+  const reconfigureEffects = (filePath) => {
+    const { theme: t, fontSize: f, wordWrap: w } = settingsRef.current;
+    return [
+      themeCompartment.current.reconfigure(themeExtension(t)),
+      fontCompartment.current.reconfigure(fontExtension(f)),
+      wrapCompartment.current.reconfigure(wrapExtension(w)),
+      languageRef.current.reconfigure(languageForFile(filePath)),
+    ];
+  };
 
-    if (wordWrap) {
-      extensions.push(EditorView.lineWrapping);
-    }
-
-    const startState = EditorState.create({
-      doc: viewRef.current ? viewRef.current.state.doc.toString() : (value || ""),
-      extensions
-    });
-
-    // Destroy previous instance to hot-swap extensions
-    if (viewRef.current) {
-        viewRef.current.destroy();
-    }
-
+  // Create the view once.
+  useEffect(() => {
+    if (!editorRef.current) return undefined;
     const view = new EditorView({
-      state: startState,
-      parent: editorRef.current
+      state: EditorState.create({ doc: value || '', extensions: buildExtensions(activeFileRef.current) }),
+      parent: editorRef.current,
     });
-
     viewRef.current = view;
-
+    docPathRef.current = value !== undefined ? activeFileRef.current : null;
+    const fileStates = fileStatesRef.current;
     return () => {
       view.destroy();
       viewRef.current = null;
+      fileStates.clear();
     };
+  }, []);
+
+  // Settings changes reconfigure in place (undo history is kept).
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: [
+        themeCompartment.current.reconfigure(themeExtension(theme)),
+        fontCompartment.current.reconfigure(fontExtension(fontSize)),
+        wrapCompartment.current.reconfigure(wrapExtension(wordWrap)),
+      ],
+    });
   }, [theme, fontSize, wordWrap]);
 
-  // .bib files get the BibTeX tokenizer; everything else is LaTeX.
+  // New text from the parent: either another file was loaded, or the open
+  // file was reloaded from disk. Edits typed here come back equal and are
+  // ignored.
   useEffect(() => {
-    if (!viewRef.current) return;
-    viewRef.current.dispatch({
-      effects: languageRef.current.reconfigure(languageForFile(activeFile)),
-    });
-  }, [activeFile]);
+    const view = viewRef.current;
+    if (!view || value === undefined) return;
+    const currentDoc = view.state.doc.toString();
+    const filePath = activeFileRef.current;
 
-  useEffect(() => {
-    if (!viewRef.current || value === undefined) return;
+    if (filePath !== docPathRef.current) {
+      // Switched files: park the old file's state, show the new file's.
+      if (docPathRef.current != null) {
+        const states = fileStatesRef.current;
+        states.delete(docPathRef.current);
+        states.set(docPathRef.current, view.state);
+        while (states.size > 30) states.delete(states.keys().next().value);
+      }
+      const parked = fileStatesRef.current.get(filePath);
+      if (parked && parked.doc.toString() === value) {
+        view.setState(parked);
+        view.dispatch({
+          effects: [
+            ...reconfigureEffects(filePath),
+            EditorView.scrollIntoView(parked.selection.main.head, { y: 'center' }),
+          ],
+        });
+      } else {
+        view.setState(EditorState.create({ doc: value, extensions: buildExtensions(filePath) }));
+      }
+      docPathRef.current = filePath;
+      return;
+    }
 
-    const currentDoc = viewRef.current.state.doc.toString();
     if (value !== currentDoc) {
-      viewRef.current.dispatch({
-        changes: { from: 0, to: currentDoc.length, insert: value },
-        annotations: programmaticChange.of(true),
-      });
+      // Same file, new text from disk (history restore, "load their version").
+      // A fresh state: the old undo steps belong to text that is gone.
+      view.setState(EditorState.create({ doc: value, extensions: buildExtensions(filePath) }));
     }
   }, [value]);
 

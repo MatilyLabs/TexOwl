@@ -9,16 +9,95 @@
  *      l.3 \undefinedmacro
  *
  * `line` is the SOURCE line number when known, else null.
+ * `file` is a project-relative path when the entry belongs to a project
+ * file, else null (package and class messages).
+ *
+ * Options:
+ *  - rootDirs: absolute folders (project source, build output) whose prefix
+ *    is stripped, so paths come out relative to the project.
  */
-export function parseLatexLog(logText) {
-  const entries = [];
-  const lines = logText.split('\n');
 
-  // ./chapters/intro.tex:42: Some error message.
-  const fileLineError = /^(?:\.[\\/])?([^:\n]+?\.\w+):(\d+):\s*(.+)$/;
+// TeX hard-wraps log lines at max_print_line (79 characters by default).
+const WRAP_WIDTH = 79;
+
+const isWrapped = (line) => line.length === WRAP_WIDTH || Buffer.byteLength(line, 'utf8') === WRAP_WIDTH;
+
+/** Join physical log lines that TeX split at the wrap width. */
+export function unwrapLog(logText) {
+  const physical = logText.replace(/\r\n?/g, '\n').split('\n');
+  const out = [];
+  let buffer = '';
+  for (const line of physical) {
+    buffer += line;
+    if (!isWrapped(line)) {
+      out.push(buffer);
+      buffer = '';
+    }
+  }
+  if (buffer) out.push(buffer);
+  return out;
+}
+
+const toSlash = (p) => p.replace(/\\/g, '/');
+
+function makeRelativizer(rootDirs = []) {
+  const roots = rootDirs
+    .filter(Boolean)
+    .map((dir) => toSlash(dir).replace(/\/+$/, '') + '/')
+    .sort((a, b) => b.length - a.length);
+  const windows = process.platform === 'win32';
+  return (rawPath) => {
+    if (!rawPath) return null;
+    let p = toSlash(rawPath.trim()).replace(/^"(.*)"$/, '$1');
+    for (const root of roots) {
+      const matches = windows ? p.toLowerCase().startsWith(root.toLowerCase()) : p.startsWith(root);
+      if (matches) { p = p.slice(root.length); break; }
+    }
+    p = p.replace(/^(\.\/)+/, '');
+    // Absolute paths left over belong to TeX itself (classes, packages).
+    if (/^([A-Za-z]:)?\//.test(p)) return null;
+    return p || null;
+  };
+}
+
+// "(" followed by something that looks like a file path opens a file.
+const FILE_OPEN = /^"?((?:[A-Za-z]:)?[^\s()"]*?\.[A-Za-z0-9]+)"?(?=[\s()]|$)/;
+
+export function parseLatexLog(logText, { rootDirs = [] } = {}) {
+  const entries = [];
+  const lines = unwrapLog(logText || '');
+  const relative = makeRelativizer(rootDirs);
+
+  // ./chapters/intro.tex:42: Some error message.  (Windows: C:/.../intro.tex:42:)
+  const fileLineError = /^((?:[A-Za-z]:)?[^:\n]*?\.\w+):(\d+):\s*(.+)$/;
   // l.42 <context>
   const contextLine = /^l\.(\d+)\s/;
 
+  // Which file TeX was reading, from the "(file ... )" nesting in the log.
+  const stack = [];
+  const currentFile = () => {
+    for (let k = stack.length - 1; k >= 0; k -= 1) if (stack[k]) return stack[k];
+    return null;
+  };
+  const trackFiles = (line) => {
+    for (let c = 0; c < line.length; c += 1) {
+      const ch = line[c];
+      if (ch === '(') {
+        const m = line.slice(c + 1).match(FILE_OPEN);
+        if (m) {
+          stack.push({ path: m[1] });
+          c += m[0].length;
+        } else {
+          stack.push(null);
+        }
+      } else if (ch === ')') {
+        stack.pop();
+      }
+    }
+  };
+  const currentProjectFile = () => relative(currentFile()?.path);
+
+  let skipNext = 0;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
 
@@ -26,7 +105,7 @@ export function parseLatexLog(logText) {
     if (fle) {
       entries.push({
         type: 'error',
-        file: fle[1].replace(/\\/g, '/'),
+        file: relative(fle[1]),
         line: parseInt(fle[2], 10),
         message: fle[3].trim(),
       });
@@ -42,7 +121,7 @@ export function parseLatexLog(logText) {
       }
       entries.push({
         type: 'error',
-        file: null,
+        file: currentProjectFile(),
         line: srcLine,
         message: line.substring(2).trim(),
       });
@@ -52,19 +131,36 @@ export function parseLatexLog(logText) {
     if (line.startsWith('LaTeX Warning:')) {
       // Undefined references etc. — may carry "on input line N"
       const m = line.match(/on input line (\d+)/);
+      const lineNo = m ? parseInt(m[1], 10) : null;
       entries.push({
         type: 'warning',
-        file: null,
-        line: m ? parseInt(m[1], 10) : null,
+        file: lineNo != null ? currentProjectFile() : null,
+        line: lineNo,
         message: line.substring(14).trim(),
       });
+      trackFiles(line);
       continue;
     }
 
     if (line.includes('Warning:')) {
       // Package/font warnings (e.g. "Package hyperref Warning: ...")
-      entries.push({ type: 'warning', file: null, line: null, message: line.trim() });
+      const m = line.match(/on input line (\d+)/);
+      const lineNo = m ? parseInt(m[1], 10) : null;
+      entries.push({
+        type: 'warning',
+        file: lineNo != null ? currentProjectFile() : null,
+        line: lineNo,
+        message: line.trim(),
+      });
+      trackFiles(line);
+      continue;
     }
+
+    // Source excerpts after an error ("l.12 \foo(" and its continuation)
+    // can hold unbalanced parentheses: keep them out of the file tracking.
+    if (contextLine.test(line)) { skipNext = 1; continue; }
+    if (skipNext > 0) { skipNext -= 1; continue; }
+    trackFiles(line);
   }
 
   return entries;

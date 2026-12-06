@@ -179,3 +179,14 @@ export function checkProjectCapacity(projectId, { additionalFiles = 0, additiona
 export function safeHeaderFilename(name) {
   return path.basename(name).replace(/["\r\n]/g, '_');
 }
+
+/**
+ * Multer (busboy) reads the multipart filename as Latin-1, but browsers send
+ * it as UTF-8 bytes, so "ü" arrives as "Ã¼". Re-read those bytes as UTF-8
+ * when they form valid UTF-8; plain ASCII names are unchanged.
+ */
+export function uploadedFileName(name) {
+  if (typeof name !== 'string' || !/[\u0080-\u00ff]/.test(name) || /[^\u0000-\u00ff]/.test(name)) return name;
+  const decoded = Buffer.from(name, 'latin1').toString('utf8');
+  return decoded.includes('\uFFFD') ? name : decoded;
+}

@@ -787,7 +787,7 @@ async function doCompile(projectId, file, compiler, { draft = false, scope = nul
     await new Promise((r) => setTimeout(r, 2500));
   }
 
-  const parsedLog = parseLatexLog(logContent);
+  const parsedLog = parseLatexLog(logContent, { rootDirs: [srcDir, outDir] });
   if (result.timedOut) {
     parsedLog.unshift({
       type: 'error', line: null,

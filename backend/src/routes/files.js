@@ -15,12 +15,14 @@ import {
   extensionsMatch,
   isIgnoredBuildArtifact,
   safeHeaderFilename,
+  uploadedFileName,
   validateFileBuffer,
   validateRelativePath,
   validateTextContent,
 } from '../security/filePolicy.js';
 import { buildProjectCompletionIndex } from '../services/completionIndex.js';
 import { flushProjectCheckpoint, scheduleProjectCheckpoint } from '../services/historyService.js';
+import { checkSaveConflict, contentVersion, recordSave } from '../services/fileVersions.js';
 
 // Requires { mergeParams: true } because ':id' is mounted in the parent app router
 const router = express.Router({ mergeParams: true });
@@ -170,7 +172,7 @@ router.get('/:path(*)', (req, res) => {
       fs.createReadStream(absolutePath).pipe(res);
     } else if (TEXT_EXTENSIONS.has(ext)) {
       const content = fs.readFileSync(absolutePath, 'utf-8');
-      res.json({ data: content });
+      res.json({ data: content, version: contentVersion(content) });
     } else {
       // Legacy or unknown types are never interpreted by the API origin.
       res.setHeader('Content-Disposition', `attachment; filename="${safeHeaderFilename(filePath)}"`);
@@ -184,10 +186,10 @@ router.get('/:path(*)', (req, res) => {
 });
 
 // PUT /api/projects/:id/files/:path(*)
-router.put('/:path(*)', (req, res) => {
+router.put('/:path(*)', async (req, res) => {
   const projectId = req.params.id;
   const filePath = req.params.path;
-  const { content } = req.body;
+  const { content, baseVersion, clientId, force } = req.body;
 
   const validation = validateRelativePath(filePath, { kind: 'file' });
   if (!validation.ok || !TEXT_EXTENSIONS.has(validation.extension)) {
@@ -200,6 +202,19 @@ router.put('/:path(*)', (req, res) => {
   if (!absolutePath) return res.status(400).json({ error: true, message: 'Invalid path' });
 
   try {
+    const conflict = checkSaveConflict(absolutePath, { content, baseVersion, clientId, force });
+    if (conflict) return res.status(409).json({ error: true, conflict: conflict.reason, message: conflict.message });
+    if (force && fs.existsSync(absolutePath) && fs.readFileSync(absolutePath, 'utf8') !== content) {
+      // "Keep my version" replaces text written elsewhere: keep that text in History first.
+      try {
+        await flushProjectCheckpoint(projectId, {
+          trigger: 'pre-overwrite',
+          message: `Before replacing ${validation.path} with the version from another window`,
+        });
+      } catch (checkpointError) {
+        console.error('[history] pre-overwrite checkpoint failed:', checkpointError.message);
+      }
+    }
     const exists = fs.existsSync(absolutePath);
     const oldSize = exists ? fs.statSync(absolutePath).size : 0;
     const contentBytes = Buffer.byteLength(content, 'utf8');
@@ -216,15 +231,16 @@ router.put('/:path(*)', (req, res) => {
     }
 
     fs.writeFileSync(absolutePath, content, 'utf8');
+    const version = recordSave(absolutePath, { clientId, content });
     scheduleProjectCheckpoint(projectId, { trigger: 'autosave', message: `Edit ${validation.path}` });
-    
+
     // Update the SQLite file metadata (ignoring errors for brevity if the row doesn't exist yet)
     try {
       const updateFile = db.prepare('UPDATE files SET size_bytes = ?, updated_at = CURRENT_TIMESTAMP WHERE project_id = ? AND path = ?');
       updateFile.run(contentBytes, projectId, validation.path);
     } catch(e) {}
 
-    res.json({ success: true });
+    res.json({ success: true, version });
   } catch (error) {
     console.error(error);
     res.status(500).json({ error: true, message: 'Failed to save file' });
@@ -289,6 +305,18 @@ router.patch('/:path(*)/move', async (req, res) => {
       }
     } catch (dbErr) { console.error(dbErr); }
 
+    // The main document follows a rename or move, so compiling keeps working
+    // whichever client did the rename.
+    const mainFile = db.prepare('SELECT main_file FROM projects WHERE id = ?').get(projectId)?.main_file;
+    if (mainFile) {
+      let movedMain = null;
+      if (!wasDir && mainFile === oldRelPath) movedMain = validation.path;
+      if (wasDir && mainFile.startsWith(`${oldRelPath}/`)) movedMain = validation.path + mainFile.slice(oldRelPath.length);
+      if (movedMain) {
+        db.prepare('UPDATE projects SET main_file = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(movedMain, projectId);
+      }
+    }
+
     await flushProjectCheckpoint(projectId, {
       trigger: 'renamed',
       message: `Rename ${oldRelPath} to ${validation.path}`,
@@ -346,6 +374,7 @@ router.post('/upload', (req, res) => {
       return finish(uploadError.code === 'LIMIT_FILE_SIZE' ? 413 : 400, { error: true, message });
     }
     if (incoming.length === 0) return finish(400, { error: true, message: 'No file uploaded' });
+    for (const file of incoming) file.originalname = uploadedFileName(file.originalname);
 
     const projectId = req.params.id;
     const rawTargetPath = req.body.path || '';

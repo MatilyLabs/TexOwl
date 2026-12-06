@@ -1,4 +1,4 @@
-import { snippetCompletion } from '@codemirror/autocomplete';
+import { pickedCompletion, snippetCompletion } from '@codemirror/autocomplete';
 import { COMMANDS, ENVIRONMENTS, PACKAGES } from '../../../../../shared/latexCommands.js';
 
 const EMPTY_INDEX = Object.freeze({
@@ -161,6 +161,19 @@ const ARGUMENT_CONTEXTS = [
   { pattern: /\\usepackage(?:\[[^\]]*\])?\{([^{}]*)$/, kind: 'packages' },
 ];
 
+// Accepting a key, label or file name inside {...} finishes the argument:
+// the cursor moves past the closing brace that closeBrackets put there.
+const argumentApply = (value) => (view, completion, from, to) => {
+  const skipBrace = view.state.sliceDoc(to, to + 1) === '}' ? 1 : 0;
+  view.dispatch({
+    changes: { from, to, insert: value },
+    selection: { anchor: from + value.length + skipBrace },
+    annotations: pickedCompletion.of(completion),
+    userEvent: 'input.complete',
+    scrollIntoView: true,
+  });
+};
+
 function argumentCompletions(code, lineFrom, data) {
   for (const descriptor of ARGUMENT_CONTEXTS) {
     const match = descriptor.pattern.exec(code);
@@ -177,16 +190,16 @@ function argumentCompletions(code, lineFrom, data) {
         label: item.name,
         detail: item.file,
         type: descriptor.kind === 'citations' ? 'variable' : 'property',
-        apply: item.name,
+        apply: argumentApply(item.name),
       }));
     } else if (descriptor.kind === 'packages') {
-      options = PACKAGES.map((name) => ({ label: name, detail: 'LaTeX package', type: 'namespace' }));
+      options = PACKAGES.map((name) => ({ label: name, detail: 'LaTeX package', type: 'namespace', apply: argumentApply(name) }));
     } else {
       options = (data.files?.[descriptor.kind] || []).map((file) => {
         const omitExtension = descriptor.kind === 'tex'
           || (descriptor.kind === 'bibliography' && code.includes('\\bibliography'));
         const value = omitExtension ? file.replace(/\.(?:tex|ltx|bib)$/i, '') : file;
-        return { label: value, detail: file, type: 'text', apply: value };
+        return { label: value, detail: file, type: 'text', apply: argumentApply(value) };
       });
     }
 

@@ -8,6 +8,7 @@ import PdfViewer from '../Preview/PdfViewer.jsx';
 import CompilationLog from '../Preview/CompilationLog.jsx';
 import MissingPackagesCard from '../Preview/MissingPackagesCard.jsx';
 import api from '../../services/api.js';
+import { editorClientId, projectFileUrl } from '../../services/files.js';
 import { Menu, FileCode, Search, History, Settings, X } from 'lucide-react';
 import ProjectSettingsModal from '../Projects/ProjectSettingsModal.jsx';
 import { useSettingsStore } from '../../store/settingsStore.js';
@@ -16,6 +17,15 @@ import HistoryPanel from '../History/HistoryPanel.jsx';
 
 const IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp'];
 const PDF_EXTS = ['.pdf'];
+
+// "methods.tex", or "methods.tex · chapters" when another open tab has the same name
+function tabLabel(tab, tabs) {
+  const name = tab.split('/').pop();
+  const clash = tabs.some((other) => other !== tab && other.split('/').pop() === name);
+  if (!clash) return name;
+  const folder = tab.includes('/') ? tab.slice(0, tab.lastIndexOf('/')) : 'project root';
+  return `${name} · ${folder}`;
+}
 
 function getFileType(filePath) {
   if (!filePath) return 'text';
@@ -169,6 +179,21 @@ export default function EditorView() {
   };
 
   const handleSetMainFile = async (path) => {
+    // A chapter or section file has no \documentclass and cannot compile alone.
+    try {
+      const res = await api.get(projectFileUrl(id, path));
+      const text = typeof res.data?.data === 'string' ? res.data.data : '';
+      const withoutComments = text.replace(/(^|[^\\])%.*$/gm, '$1');
+      if (!/\\documentclass\s*[[{]/.test(withoutComments)) {
+        const proceed = await dialog.confirm({
+          title: `Use ${path.split('/').pop()} as the main document?`,
+          message: 'This file has no \\documentclass, so it looks like part of a document (a chapter or section). Compiling it on its own will fail. The main document is usually the file that has \\documentclass and \\begin{document}.',
+          confirmLabel: 'Use it anyway',
+          cancelLabel: 'Cancel',
+        });
+        if (!proceed) return;
+      }
+    } catch { /* could not read it: let the server decide */ }
     try {
       const res = await api.put(`/projects/${id}`, { main_file: path });
       setProject(res.data.data);
@@ -185,6 +210,72 @@ export default function EditorView() {
   const [lastSaved, setLastSaved] = useState(null);
   const wsRef = useRef(null);
   const saveTimeoutRef = useRef(null);
+  // An edit still waiting for its autosave: { path, content }
+  const pendingSaveRef = useRef(null);
+  // Version of the open file as this window last loaded or saved it; the
+  // server refuses a save when the file changed elsewhere since then.
+  const fileVersionRef = useRef({ path: null, version: null });
+  // While the "changed elsewhere" question is open, edits are held back.
+  const conflictOpenRef = useRef(false);
+  const conflictHandlerRef = useRef(null);
+  const lastSentRef = useRef(null); // { path, content } of the last save sent
+
+  const saveBody = (path, content, extra = {}) => ({
+    content,
+    baseVersion: fileVersionRef.current.path === path ? (fileVersionRef.current.version ?? undefined) : undefined,
+    clientId: editorClientId,
+    ...extra,
+  });
+
+  const noteSaved = (path, version) => {
+    if (version && fileVersionRef.current.path === path) fileVersionRef.current.version = version;
+  };
+
+  // Save over HTTP. A 409 means the file changed elsewhere: ask what to do.
+  const putFile = async (path, content, extra = {}) => {
+    try {
+      const res = await api.put(projectFileUrl(id, path), saveBody(path, content, extra));
+      noteSaved(path, res.data?.version);
+      return res;
+    } catch (err) {
+      if (err.response?.status === 409 && err.response.data?.conflict) {
+        conflictHandlerRef.current?.({ path, content, reason: err.response.data.conflict });
+      }
+      throw err;
+    }
+  };
+
+  // Send one save now: over the socket when it is open, else over HTTP.
+  const sendSave = (path, content) => {
+    lastSentRef.current = { path, content };
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({
+        type: 'save',
+        projectId: id,
+        path,
+        generation: historyGenerationRef.current,
+        ...saveBody(path, content),
+      }));
+      return;
+    }
+    putFile(path, content).catch(() => {});
+  };
+
+  // Write a waiting edit right away (switching or closing a file, leaving).
+  const flushPendingSave = () => {
+    const pending = pendingSaveRef.current;
+    if (saveTimeoutRef.current) { clearTimeout(saveTimeoutRef.current); saveTimeoutRef.current = null; }
+    if (!pending || conflictOpenRef.current) return;
+    pendingSaveRef.current = null;
+    sendSave(pending.path, pending.content);
+  };
+
+  // Drop a waiting edit (the project was restored or reloaded from disk).
+  const discardPendingSave = () => {
+    if (saveTimeoutRef.current) { clearTimeout(saveTimeoutRef.current); saveTimeoutRef.current = null; }
+    pendingSaveRef.current = null;
+  };
 
   useEffect(() => {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -197,6 +288,8 @@ export default function EditorView() {
       const ws = new WebSocket(wsUrl);
       ws.onmessage = (event) => {
         const data = JSON.parse(event.data);
+        if (data.type === 'saved') noteSaved(data.path, data.version);
+        if (data.type === 'conflict') conflictHandlerRef.current?.(data);
         if (data.type === 'saved' && data.path === activeFileRef.current) {
           if (data.generation != null) historyGenerationRef.current = data.generation;
           setLastSaved(data.time);
@@ -204,8 +297,7 @@ export default function EditorView() {
         }
         if (data.type === 'stale') {
           historyGenerationRef.current = data.generation;
-          if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
-          saveTimeoutRef.current = null;
+          discardPendingSave();
           setProjectContentVersion((version) => version + 1);
           dialog.alert({
             title: 'Project restored in another history action',
@@ -253,12 +345,10 @@ export default function EditorView() {
 
   useEffect(() => {
     if (!project || !activeFile) return;
-    // Cancel any pending debounced save; its content belongs to the file
-    // being left and must not race the incoming one.
-    if (saveTimeoutRef.current) {
-      clearTimeout(saveTimeoutRef.current);
-      saveTimeoutRef.current = null;
-    }
+    // Write the edit still waiting for autosave now: it belongs to the file
+    // being left (the save carries its own path, so it cannot land on the
+    // incoming file).
+    flushPendingSave();
     const fileType = getFileType(activeFile);
     setLoading(true);
     setLastSaved(null);
@@ -270,10 +360,11 @@ export default function EditorView() {
       // A response for a file the user has already left is dropped: its text
       // must not appear (and then be saved) under the file now open.
       const stillWanted = () => activeFileRef.current === requested;
-      api.get(`/projects/${id}/files/${requested}`)
+      api.get(projectFileUrl(id, requested))
         .then(res => {
           if (!stillWanted()) return;
           contentPathRef.current = requested;
+          fileVersionRef.current = { path: requested, version: res.data.version ?? null };
           setContent(res.data.data);
         })
         .catch(err => {
@@ -284,20 +375,91 @@ export default function EditorView() {
         .finally(() => { if (stillWanted()) setLoading(false); });
     } else {
       // For image/pdf: build a direct URL to serve from backend
-      setFileSrc(`${api.defaults.baseURL}/projects/${id}/files/${activeFile}`);
+      setFileSrc(`${api.defaults.baseURL}${projectFileUrl(id, activeFile)}`);
       setLoading(false);
     }
   }, [id, activeFile, projectContentVersion, project]);
 
   // An edit still waiting for autosave is written when the editor closes or
   // switches project, so leaving within the autosave delay loses nothing.
-  const pendingSaveRef = useRef(null);
   useEffect(() => () => {
     const pending = pendingSaveRef.current;
-    pendingSaveRef.current = null;
-    if (saveTimeoutRef.current) { clearTimeout(saveTimeoutRef.current); saveTimeoutRef.current = null; }
-    if (pending) api.put(`/projects/${id}/files/${pending.path}`, { content: pending.content }).catch(() => {});
+    discardPendingSave();
+    if (pending) {
+      api.put(projectFileUrl(id, pending.path), saveBody(pending.path, pending.content)).catch(() => {});
+    }
   }, [id]);
+
+  // Reloading or closing the window: a normal request may be cut off, so
+  // send the waiting edit with keepalive (or over the socket when large).
+  useEffect(() => {
+    const onLeave = () => {
+      const pending = pendingSaveRef.current;
+      if (!pending || conflictOpenRef.current) return;
+      discardPendingSave();
+      const body = JSON.stringify(saveBody(pending.path, pending.content));
+      if (body.length < 60000) {
+        fetch(`${api.defaults.baseURL}${projectFileUrl(id, pending.path)}`, {
+          method: 'PUT',
+          keepalive: true,
+          headers: { 'Content-Type': 'application/json', 'X-TexOwl': '1' },
+          body,
+        }).catch(() => {});
+      } else {
+        sendSave(pending.path, pending.content);
+      }
+    };
+    window.addEventListener('pagehide', onLeave);
+    window.addEventListener('beforeunload', onLeave);
+    return () => {
+      window.removeEventListener('pagehide', onLeave);
+      window.removeEventListener('beforeunload', onLeave);
+    };
+  }, [id]);
+
+  // The server refused a save because the file changed in another window or
+  // program (or was deleted). Ask which version to keep; Escape keeps mine.
+  conflictHandlerRef.current = async ({ path, content, reason }) => {
+    if (conflictOpenRef.current) return;
+    conflictOpenRef.current = true;
+    const pending = pendingSaveRef.current;
+    discardPendingSave();
+    const isOpen = path === activeFileRef.current && contentPathRef.current === path;
+    const sent = lastSentRef.current?.path === path ? lastSentRef.current.content : null;
+    const mine = isOpen ? contentRef.current : (pending?.path === path ? pending.content : (content ?? sent));
+    let loadOther = false;
+    try {
+      loadOther = await dialog.confirm({
+        title: reason === 'deleted' ? `${path} was deleted` : `${path} changed elsewhere`,
+        message: reason === 'deleted'
+          ? 'This file was deleted or renamed outside this window, so your latest edit was not saved. Keep your version to save it again, or close the file.'
+          : 'Another window or program changed this file since you opened it, so your latest edit was not saved. Keep your version to save it over theirs (theirs stays in History), or load theirs and drop your unsaved changes.',
+        confirmLabel: reason === 'deleted' ? 'Close the file' : 'Load their version',
+        cancelLabel: 'Keep my version',
+        tone: 'danger',
+      });
+    } finally {
+      conflictOpenRef.current = false;
+    }
+    if (loadOther) {
+      if (reason === 'deleted') {
+        handleFileDeleted(path, false);
+        setProjectContentVersion((version) => version + 1); // refresh the tree
+      } else if (path === activeFileRef.current) {
+        setProjectContentVersion((version) => version + 1); // reload the file
+      }
+      return;
+    }
+    if (mine == null) return;
+    try {
+      await putFile(path, mine, { force: true });
+      if (reason === 'deleted') setProjectContentVersion((version) => version + 1);
+    } catch (err) {
+      if (err.response?.status !== 409) {
+        dialog.alert({ title: 'Document not saved', message: err.response?.data?.message || 'TexOwl could not save the file.', tone: 'danger' });
+      }
+    }
+  };
 
   const handleContentChange = (newContent) => {
     setContent(newContent);
@@ -313,16 +475,7 @@ export default function EditorView() {
     pendingSaveRef.current = { path: targetPath, content: newContent };
     saveTimeoutRef.current = setTimeout(() => {
       saveTimeoutRef.current = null;
-      pendingSaveRef.current = null;
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-        wsRef.current.send(JSON.stringify({
-          type: 'save',
-          projectId: id,
-          path: targetPath,
-          content: newContent,
-          generation: historyGenerationRef.current,
-        }));
-      }
+      flushPendingSave();
     }, 1500);
   };
 
@@ -337,10 +490,11 @@ export default function EditorView() {
     // Right after switching files `content` can still hold the previous
     // file, so save only when it belongs to the active one.
     const isTextActive = getFileType(activeFile) === 'text';
-    if (isTextActive && contentPathRef.current === activeFile) {
+    if (isTextActive && contentPathRef.current === activeFile && !conflictOpenRef.current) {
+      discardPendingSave(); // this save carries the same text
       try {
-        await api.put(`/projects/${id}/files/${activeFile}`, { content });
-      } catch (e) { /* autosave likely already caught it */ }
+        await putFile(activeFile, content);
+      } catch (e) { /* conflicts are asked about; autosave covers the rest */ }
     }
 
     try {
@@ -381,7 +535,9 @@ export default function EditorView() {
       }
     } catch (err) {
       console.error(err);
-      const msg = err.response?.data?.message || 'Compilation request failed. Is the backend running?';
+      const msg = err.response?.data?.message
+        || (typeof err.response?.data?.error === 'string' ? err.response.data.error : null)
+        || (err.response ? `Compilation request failed (HTTP ${err.response.status}).` : 'Compilation request failed. Is the backend running?');
       setLogs([{ type: 'error', message: msg }]);
     } finally {
       if (seq === compileSeq.current) setCompilingSafe(false);
@@ -407,8 +563,7 @@ export default function EditorView() {
     window.addEventListener('texowl:compile', compileFromMenu);
     // Files changed on disk by TexOwl itself (cloud sync import): reload them
     const filesChanged = () => {
-      if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
-      saveTimeoutRef.current = null;
+      discardPendingSave();
       setProjectContentVersion((version) => version + 1);
     };
     window.addEventListener('texowl:project-files-changed', filesChanged);
@@ -449,11 +604,14 @@ export default function EditorView() {
   const handleSave = async () => {
     if (getFileType(activeFile) !== 'text') return;
     if (contentPathRef.current !== activeFile) return; // still loading: nothing of this file to save
+    if (conflictOpenRef.current) return;
+    discardPendingSave();
     try {
-      await api.put(`/projects/${id}/files/${activeFile}`, { content });
+      await putFile(activeFile, content);
       setLastSaved(new Date().toISOString());
       await Promise.all([refreshCompileScopes(), refreshCompletionIndex()]);
     } catch (err) {
+      if (err.response?.status === 409) return; // asked about in the conflict dialog
       await dialog.alert({
         title: 'Document not saved',
         message: err.response?.data?.message || 'TexOwl could not save the active document.',
@@ -472,11 +630,22 @@ export default function EditorView() {
         editorApiRef.current?.scrollToLine(line);
       } else {
         pendingJumpLine.current = line;
-        setActiveFile(file);
+        openFile(file); // gives the file its own tab, not just the editor content
       }
     } catch (err) {
       // 404 = not compiled yet / no mapping at that spot - silently ignore
       if (err.response?.status !== 404) console.error('SyncTeX edit failed', err);
+    }
+  };
+
+  // Compile log entry clicked: open its file and go to the line
+  const handleLogJump = ({ file, line }) => {
+    if (!file || line == null) return;
+    if (file === activeFileRef.current && contentPathRef.current === file) {
+      editorApiRef.current?.scrollToLine(line);
+    } else {
+      pendingJumpLine.current = line;
+      openFile(file);
     }
   };
 
@@ -528,8 +697,7 @@ export default function EditorView() {
   ) || null;
 
   const handleHistoryRestored = useCallback(async (result) => {
-    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
-    saveTimeoutRef.current = null;
+    discardPendingSave();
     historyGenerationRef.current = result.generation ?? historyGenerationRef.current;
 
     const restoredFiles = result.files || [];
@@ -644,7 +812,7 @@ export default function EditorView() {
                     : 'text-muted hover:text-ink hover:bg-sel border-t-2 border-t-transparent'
                 }`}
               >
-                <span className="max-w-[160px] truncate">{tab.split('/').pop()}</span>
+                <span className="max-w-[220px] truncate">{tabLabel(tab, openTabs)}</span>
                 {openTabs.length > 1 && (
                   <button
                     onClick={(e) => closeTab(tab, e)}
@@ -699,7 +867,7 @@ export default function EditorView() {
                                Browsers cannot show PostScript, so there is no preview here. LaTeX converts it to PDF when you compile, and it appears in the document as usual.
                              </p>
                              <a
-                               href={`${api.defaults.baseURL}/projects/${id}/files/${activeFile}?download=1`}
+                               href={`${api.defaults.baseURL}${projectFileUrl(id, activeFile)}?download=1`}
                                className="inline-block text-sm font-semibold text-accent hover:underline"
                              >
                                Download {activeFile.split('/').pop()}
@@ -759,7 +927,7 @@ export default function EditorView() {
                     onRecompile={() => headerCompileRef.current?.()}
                   />
                 )}
-                <CompilationLog logs={logs} />
+                <CompilationLog logs={logs} onJump={handleLogJump} />
               </div>
             }
           />

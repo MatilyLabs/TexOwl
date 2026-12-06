@@ -12,6 +12,7 @@ import {
   getProjectGeneration,
   scheduleProjectCheckpoint,
 } from '../services/historyService.js';
+import { checkSaveConflict, recordSave } from '../services/fileVersions.js';
 
 export function handleAutoSave(data, ws) {
   const { projectId, path: filePath, content } = data;
@@ -49,6 +50,10 @@ export function handleAutoSave(data, ws) {
   if (!absolutePath) return ws.send(JSON.stringify({ type: 'error', message: 'Invalid path' }));
 
   try {
+    const conflict = checkSaveConflict(absolutePath, data);
+    if (conflict) {
+      return ws.send(JSON.stringify({ type: 'conflict', path: validation.path, ...conflict }));
+    }
     const exists = fs.existsSync(absolutePath);
     const oldSize = exists ? fs.statSync(absolutePath).size : 0;
     const contentBytes = Buffer.byteLength(content, 'utf8');
@@ -63,12 +68,14 @@ export function handleAutoSave(data, ws) {
     // file is new.
     fs.mkdirSync(path.dirname(absolutePath), { recursive: true });
     fs.writeFileSync(absolutePath, content, 'utf8');
+    const version = recordSave(absolutePath, { clientId: data.clientId, content });
     scheduleProjectCheckpoint(projectId, { trigger: 'autosave', message: `Edit ${validation.path}` });
     ws.send(JSON.stringify({
       type: 'saved',
       path: validation.path,
       time: new Date().toISOString(),
       generation,
+      version,
     }));
   } catch (error) {
     console.error('Auto-save I/O fail:', error);

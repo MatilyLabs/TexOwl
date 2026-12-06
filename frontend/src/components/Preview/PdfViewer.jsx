@@ -198,10 +198,10 @@ const PdfViewer = forwardRef(function PdfViewer(
 
     (async () => {
       try {
-        const resp = await fetch(pdfUrl);
         // A new project has no PDF yet; the empty-state UI already explains
-        // that condition, so keep the developer console reserved for faults.
-        if (resp.status === 404) return;
+        // that, so the server answers 204 instead of an error for this fetch.
+        const resp = await fetch(`${pdfUrl}${pdfUrl.includes('?') ? '&' : '?'}optional=1`);
+        if (resp.status === 204 || resp.status === 404) return;
         if (!resp.ok) throw new Error(`PDF fetch failed: ${resp.status}`);
         const data = await resp.arrayBuffer();
         if (cancelled || seq !== requestSeq.current) return;
