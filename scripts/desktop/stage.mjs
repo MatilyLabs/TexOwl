@@ -252,7 +252,8 @@ function listNativeModules(dir, found = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) listNativeModules(full, found);
-    else if (entry.name.endsWith('.node')) found.push(full);
+    // .bare is the native-addon extension of bare-fs, bare-os and bare-url.
+    else if (/\.(node|bare|dylib)$/.test(entry.name)) found.push(full);
   }
   return found;
 }
