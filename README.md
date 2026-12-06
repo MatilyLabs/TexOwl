@@ -27,6 +27,10 @@
 
 If Overleaf keeps saying **"compile timed out"**, if you're writing a **thesis** that has outgrown the free plan, or if you just want your papers on your own disk, TexOwl is for you.
 
+## See TexOwl in under two minutes
+
+https://github.com/user-attachments/assets/003f3b69-54f6-4835-8c7e-2c1939c1e409
+
 ## Why people switch from Overleaf
 
 | | **TexOwl** | Overleaf (free plan) | TeXstudio | VS Code + LaTeX Workshop |
