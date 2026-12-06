@@ -139,7 +139,7 @@ Long documents get slow to compile, and the slow part is usually the figures. Te
 | **Windows** 10 / 11 | [TexOwl-Windows-Setup.exe](https://github.com/MatilyLabs/TexOwl/releases/latest/download/TexOwl-Windows-Setup.exe) | Signed installer |
 | **Mac** with Apple Silicon (M1, M2, M3, M4) | [TexOwl-Mac-AppleSilicon.dmg](https://github.com/MatilyLabs/TexOwl/releases/latest/download/TexOwl-Mac-AppleSilicon.dmg) | Macs from late 2020 onward. Not sure? Apple menu → About This Mac → "Chip" |
 | **Mac** with Intel | [TexOwl-Mac-Intel.dmg](https://github.com/MatilyLabs/TexOwl/releases/latest/download/TexOwl-Mac-Intel.dmg) | Older Macs with an Intel processor |
-| **Linux** x64 | [TexOwl-Linux.AppImage](https://github.com/MatilyLabs/TexOwl/releases/latest/download/TexOwl-Linux.AppImage) | Any distribution: make it executable, then run. A .deb is on the [release page](https://github.com/MatilyLabs/TexOwl/releases/latest) |
+| **Linux** x64 | [TexOwl-Linux.AppImage](https://github.com/MatilyLabs/TexOwl/releases/latest/download/TexOwl-Linux.AppImage) | Any distribution: make it executable, then run |
 
 The Windows installer is code-signed. The Mac apps are signed with an Apple Developer ID and notarized by Apple.
 
@@ -180,7 +180,7 @@ Download the project from Overleaf as a .zip (Menu → Download → Source), the
 Yes. TexOwl uses the TeX distribution on your computer to make the PDF. Many people already have one; if you don't, TexOwl's setup page tells you what to install and how.
 
 ### Does TexOwl work on Windows, Mac and Linux?
-Yes: Windows 10 and 11, macOS on Apple Silicon and Intel, and Linux (AppImage and .deb).
+Yes: Windows 10 and 11, macOS on Apple Silicon and Intel, and Linux (AppImage).
 
 ### Can I sync my LaTeX projects with Dropbox, Google Drive or GitHub for free?
 Yes. TexOwl can keep projects in your Dropbox, Google Drive, OneDrive or iCloud folder, and it imports projects from GitHub, including private repositories. Both are free.

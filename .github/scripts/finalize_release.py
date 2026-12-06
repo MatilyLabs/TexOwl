@@ -7,7 +7,7 @@ file. This step leaves only the installers people should click, named as
 the README links them, and keeps auto-update working:
 
 - installers are renamed (TexOwl-Windows-Setup.exe, TexOwl-Mac-AppleSilicon.dmg,
-  TexOwl-Mac-Intel.dmg, TexOwl-Linux.AppImage, TexOwl-Linux.deb)
+  TexOwl-Mac-Intel.dmg, TexOwl-Linux.AppImage)
 - macOS .app.tar.gz update packages move to the `updater-packages`
   pre-release (never shown as "latest")
 - .sig files are deleted: their signatures are already inside latest.json
@@ -35,7 +35,6 @@ RENAME = [
     ("aarch64.dmg", "TexOwl-Mac-AppleSilicon.dmg"),
     ("x64.dmg", "TexOwl-Mac-Intel.dmg"),
     (".AppImage", "TexOwl-Linux.AppImage"),
-    (".deb", "TexOwl-Linux.deb"),
 ]
 MOVE_SUFFIXES = (".app.tar.gz",)
 
@@ -48,7 +47,7 @@ def notes(tag):
         f"| **Windows** 10 / 11 | [TexOwl-Windows-Setup.exe]({d}TexOwl-Windows-Setup.exe) |\n"
         f"| **Mac** with Apple Silicon (M1, M2, M3, M4) | [TexOwl-Mac-AppleSilicon.dmg]({d}TexOwl-Mac-AppleSilicon.dmg) |\n"
         f"| **Mac** with Intel | [TexOwl-Mac-Intel.dmg]({d}TexOwl-Mac-Intel.dmg) |\n"
-        f"| **Linux** x64 | [TexOwl-Linux.AppImage]({d}TexOwl-Linux.AppImage) or [TexOwl-Linux.deb]({d}TexOwl-Linux.deb) |\n\n"
+        f"| **Linux** x64 | [TexOwl-Linux.AppImage]({d}TexOwl-Linux.AppImage) |\n\n"
         "TexOwl needs a TeX distribution (MiKTeX, TeX Live or MacTeX). "
         "If none is installed, TexOwl shows you how to install it on first start.\n\n"
         "## What's new\n\n- \n"
