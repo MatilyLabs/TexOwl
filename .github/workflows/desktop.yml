@@ -1,6 +1,6 @@
 name: Desktop builds
 
-# Push a version tag (git tag v1.0.1 && git push origin v1.0.1) to build,
+# Push a version tag (git tag v1.0.2 && git push origin v1.0.2) to build,
 # sign and upload installers to a DRAFT release. Check the draft on GitHub,
 # then press "Publish release". Run the workflow by hand to build without
 # releasing (installers are attached to the run as artifacts).

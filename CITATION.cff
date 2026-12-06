@@ -10,8 +10,8 @@ authors:
     website: "https://matily.org"
 repository-code: "https://github.com/MatilyLabs/TexOwl"
 license: AGPL-3.0-only
-version: 1.0.1
-date-released: 2026-12-05
+version: 1.0.2
+date-released: 2026-12-06
 keywords:
   - latex
   - latex-editor
