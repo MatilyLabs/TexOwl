@@ -196,6 +196,35 @@ function stageBackend(target) {
   // SQLite C sources and docs are only needed to compile from source.
   for (const dir of ['deps', 'src', 'docs']) fs.rmSync(path.join(sqliteDir, dir), { recursive: true, force: true });
   fs.rmSync(path.join(backend, 'package-lock.json'), { force: true });
+
+  const pruned = pruneForeignPrebuilds(path.join(backend, 'node_modules'), target);
+  if (pruned.length) log(`removed prebuilt binaries for other systems: ${pruned.length} folders`);
+}
+
+/**
+ * Some packages ship native binaries for every system in prebuilds/<platform>-<arch>/
+ * (Android, iOS, other CPUs). They are never loaded here, make the app bigger, and
+ * Linux packaging (linuxdeploy) fails when it inspects binaries for another system.
+ */
+function pruneForeignPrebuilds(dir, target, removed = []) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+    const full = path.join(dir, entry.name);
+    if (entry.name !== 'prebuilds') {
+      pruneForeignPrebuilds(full, target, removed);
+      continue;
+    }
+    for (const sub of fs.readdirSync(full, { withFileTypes: true })) {
+      if (!sub.isDirectory()) continue;
+      const [platform, archs = ''] = sub.name.split('-');
+      const keep = platform === target.platform && archs.split('+').includes(target.arch);
+      if (!keep) {
+        fs.rmSync(path.join(full, sub.name), { recursive: true, force: true });
+        removed.push(path.relative(dir, path.join(full, sub.name)));
+      }
+    }
+  }
+  return removed;
 }
 
 function stageFrontend() {
