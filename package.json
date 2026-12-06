@@ -1,6 +1,6 @@
 {
   "name": "texowl",
-  "version": "0.3.0",
+  "version": "1.0.0",
   "private": true,
   "type": "module",
   "description": "TexOwl is a free, open-source, offline LaTeX editor: an Overleaf alternative that compiles on your own computer.",
