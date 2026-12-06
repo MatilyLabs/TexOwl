@@ -110,12 +110,16 @@ jobs:
           kc="$RUNNER_TEMP/texowl-native.keychain-db"
           kcpw=$(openssl rand -hex 16)
           printf '%s' "$APPLE_CERTIFICATE" | tr -d ' \r\n' | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          old_keychains=$(security list-keychains -d user | tr -d '"')
           security create-keychain -p "$kcpw" "$kc"
           security set-keychain-settings -lut 1200 "$kc"
           security unlock-keychain -p "$kcpw" "$kc"
-          security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kcpw" "$kc" > /dev/null
+          # The keychain must be in the search list for the key lookups below.
+          security list-keychains -d user -s "$kc" $old_keychains
+          security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$APPLE_CERTIFICATE_PASSWORD" -f pkcs12 -A -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -k "$kcpw" "$kc" > /dev/null
           rm -f "$RUNNER_TEMP/cert.p12"
+          security find-identity -v -p codesigning "$kc"
           while IFS= read -r file; do
             [ -n "$file" ] || continue
             codesign --force --options runtime --timestamp --keychain "$kc" \
@@ -125,6 +129,7 @@ jobs:
           # Remove it again: the bundler imports the certificate into its own
           # keychain, and two copies make the identity ambiguous.
           security delete-keychain "$kc"
+          security list-keychains -d user -s $old_keychains
 
       # macOS: Developer ID signing and Apple notarization by the bundler.
       # Values are forwarded only when the secrets exist (an empty
@@ -200,6 +205,9 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Linux AppImage: linuxdeploy's old strip cannot read newer binaries
+          # (such as the bundled Node.js) and stops the build; skip stripping.
+          NO_STRIP: ${{ startsWith(matrix.os, 'ubuntu') && 'true' || '' }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
@@ -207,7 +215,7 @@ jobs:
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
         with:
           releaseId: ${{ needs.release.outputs.id }}
-          args: --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} ${{ steps.macsign.outputs.args }} ${{ steps.winsign.outputs.args }} ${{ steps.updater.outputs.args }}
+          args: --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} ${{ startsWith(matrix.os, 'ubuntu') && '--verbose' || '' }} ${{ steps.macsign.outputs.args }} ${{ steps.winsign.outputs.args }} ${{ steps.updater.outputs.args }}
 
       - name: Attach installers to the run (manual runs)
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
