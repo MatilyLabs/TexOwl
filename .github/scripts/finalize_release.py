@@ -11,6 +11,7 @@ the README links them, and keeps auto-update working:
 - macOS .app.tar.gz update packages move to the `updater-packages`
   pre-release (never shown as "latest")
 - .sig files are deleted: their signatures are already inside latest.json
+- Linux .deb packages are deleted (the release ships the AppImage only)
 - latest.json is rewritten to point at the final file locations
 
 Usage (CI):
@@ -86,7 +87,7 @@ def upload_asset(release, path):
 def classify(name):
     if name == "latest.json":
         return "manifest", None
-    if name.endswith(".sig"):
+    if name.endswith((".sig", ".deb")):
         return "delete", None
     for suffix, public in RENAME:
         if name.endswith(suffix):
@@ -109,20 +110,26 @@ def updater_release():
 
 
 def plan_moves(tag, version, assets):
-    """Decide every action and every final URL without touching anything."""
+    """Decide every action and every final URL without touching anything.
+
+    `final` maps an asset's current file name to its final URL (None when
+    the file is deleted). latest.json is matched by file name because
+    tauri-action writes .../releases/latest/download/<file> for drafts and
+    .../releases/download/<tag>/<file> otherwise."""
     plan, final = [], {}
     taken = set()
     for name, asset in sorted(assets.items()):
         kind, public = classify(name)
-        old = f"{DL}{tag}/{name}"
         if kind == "rename":
             if public in taken:
                 sys.exit(f"two assets would both be named {public}; refusing to guess")
             taken.add(public)
-            final[old] = f"{DL}{tag}/{public}"
+            final[name] = f"{DL}{tag}/{public}"
         elif kind == "move":
             public = name if version in name else name.replace("TexOwl_", f"TexOwl_{version}_", 1)
-            final[old] = f"{DL}{UPDATER_TAG}/{public}"
+            final[name] = f"{DL}{UPDATER_TAG}/{public}"
+        elif kind == "delete":
+            final[name] = None
         plan.append((kind, name, asset, public))
     return plan, final
 
@@ -144,12 +151,16 @@ def main(tag, release_id, dry_run=False):
             manifest = json.load(f)
         plats = manifest["platforms"]
         # Validate before changing anything: every updater entry must resolve
-        unresolved = [k for k, p in plats.items() if p["url"] not in final]
+        unresolved = [k for k, p in plats.items() if p["url"].rsplit("/", 1)[-1] not in final]
         if unresolved:
             sys.exit("latest.json entries this script does not know how to map, "
                      f"nothing was changed: {unresolved}")
-        for p in plats.values():
-            p["url"] = final[p["url"]]
+        for key in list(plats):
+            url = final[plats[key]["url"].rsplit("/", 1)[-1]]
+            if url is None:
+                del plats[key]  # e.g. the .deb entry: that file is not shipped
+            else:
+                plats[key]["url"] = url
         if "windows-x86_64-nsis" in plats and "windows-x86_64" not in plats:
             plats["windows-x86_64"] = dict(plats["windows-x86_64-nsis"])
     else:
