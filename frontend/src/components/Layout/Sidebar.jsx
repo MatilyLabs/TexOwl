@@ -13,6 +13,7 @@ const ALLOWED_EXTS = [
   '.tex', '.bib', '.txt', '.md', '.sty', '.cls', '.bst', '.bbl',
   '.def', '.cfg', '.bbx', '.cbx', '.lbx', '.dtx', '.ins', '.ltx',
   '.fd', '.clo', '.ldf', '.ist', '.pdf', '.png', '.jpg', '.jpeg', '.webp', '.eps',
+  '.csv', '.dat', '.tsv', '.tikz', '.pgf', '.pdf_tex', '.lua', '.xmpdata', '.otf', '.ttf',
 ];
 const UPLOAD_BATCH_SIZE = 20;
 const GENERATED_BUILD_SUFFIXES = [

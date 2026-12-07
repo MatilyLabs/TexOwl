@@ -33,6 +33,7 @@ function getFileType(filePath) {
   if (IMAGE_EXTS.includes(ext)) return 'image';
   if (PDF_EXTS.includes(ext)) return 'pdf';
   if (ext === '.eps') return 'eps'; // browsers cannot draw PostScript
+  if (ext === '.otf' || ext === '.ttf') return 'font'; // used by fontspec at compile time
   return 'text';
 }
 
@@ -854,6 +855,25 @@ export default function EditorView() {
                            ) : (
                              <div className="text-muted animate-pulse">Loading image...</div>
                            )}
+                         </div>
+                       );
+                     }
+                     if (fileType === 'font') {
+                       return (
+                         <div className="flex items-center justify-center h-full bg-well p-6">
+                           <div className="max-w-sm text-center space-y-3">
+                             <div className="text-muted text-xs uppercase tracking-widest font-bold">{activeFile}</div>
+                             <p className="text-ink font-semibold">Font file</p>
+                             <p className="text-sm text-muted">
+                               XeLaTeX and LuaLaTeX can load this font from the project with fontspec, for example {'\\setmainfont{'}{activeFile.split('/').pop()}{'}'}.
+                             </p>
+                             <a
+                               href={`${api.defaults.baseURL}${projectFileUrl(id, activeFile)}?download=1`}
+                               className="inline-block text-sm font-semibold text-accent hover:underline"
+                             >
+                               Download {activeFile.split('/').pop()}
+                             </a>
+                           </div>
                          </div>
                        );
                      }

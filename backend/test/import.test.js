@@ -88,6 +88,34 @@ test('EPS figures are kept when their content really is PostScript', async () =>
   assert.match(skipped[0].reason, /do not match/);
 });
 
+test('data, figure code, Lua and fonts that LaTeX reads are kept', async () => {
+  const ttf = Buffer.concat([Buffer.from([0x00, 0x01, 0x00, 0x00]), Buffer.alloc(28)]);
+  const otf = Buffer.concat([Buffer.from('OTTO', 'latin1'), Buffer.alloc(28)]);
+  const zip = await makeZip({
+    'main.tex': doc(),
+    'data/results.csv': 'x,y\n1,2\n',
+    'data/series.dat': '1 2\n',
+    'data/table.tsv': 'a\tb\n',
+    'figs/plot.tikz': '\\begin{tikzpicture}\\end{tikzpicture}',
+    'figs/plot.pgf': '% matplotlib pgf export',
+    'figs/drawing.pdf_tex': '\\begingroup\\endgroup',
+    'scripts/helpers.lua': 'return {}',
+    'main.xmpdata': '\\Title{T}',
+    'fonts/Body.ttf': ttf,
+    'fonts/Head.otf': otf,
+    'fonts/fake.ttf': 'not a font',
+    'figs/vector.svg': '<svg/>',
+  });
+  const { accepted, skipped } = selectProjectFiles(readZipEntries(zip));
+  assert.deepEqual(accepted.map((f) => f.path).sort(), [
+    'data/results.csv', 'data/series.dat', 'data/table.tsv', 'figs/drawing.pdf_tex', 'figs/plot.pgf',
+    'figs/plot.tikz', 'fonts/Body.ttf', 'fonts/Head.otf', 'main.tex', 'main.xmpdata', 'scripts/helpers.lua',
+  ]);
+  const reasons = Object.fromEntries(skipped.map((s) => [s.path, s.reason]));
+  assert.match(reasons['fonts/fake.ttf'], /do not match/);
+  assert.equal(reasons['figs/vector.svg'], 'file type not supported', 'SVG stays out: it is an active web format');
+});
+
 test('detectMainFile prefers a full document, then main.tex, then the shallowest', () => {
   const f = (p, text) => ({ path: p, buffer: Buffer.from(text) });
   assert.equal(detectMainFile([f('chapters/intro.tex', 'Intro'), f('thesis.tex', doc())]), 'thesis.tex');

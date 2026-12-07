@@ -140,6 +140,7 @@ router.post('/', async (req, res) => {
 const MIME_TYPES = {
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
   '.webp': 'image/webp', '.pdf': 'application/pdf',
+  '.otf': 'font/otf', '.ttf': 'font/ttf',
 };
 
 router.get('/:path(*)', (req, res) => {

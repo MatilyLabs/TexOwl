@@ -129,7 +129,7 @@ export default function Header() {
       {
         label: 'Supported file types', icon: <BookOpen size={14} />, onClick: () => dialog.alert({
           title: 'Supported project files',
-          message: 'Editable text: .tex, .bib, .txt, .md, .sty, .cls\nLaTeX companions: .bst, .bbl, .def, .cfg, .bbx, .cbx, .lbx, .dtx, .ins, .ltx, .fd, .clo, .ldf, .ist\nDocuments and images: .pdf, .png, .jpg, .jpeg, .webp, .eps\n\nGenerated .aux, .log, and similar build files are skipped. Active web formats such as HTML, XML, and SVG are not accepted.',
+          message: 'Editable text: .tex, .bib, .txt, .md, .sty, .cls\nLaTeX companions: .bst, .bbl, .def, .cfg, .bbx, .cbx, .lbx, .dtx, .ins, .ltx, .fd, .clo, .ldf, .ist\nData and figure code: .csv, .dat, .tsv, .tikz, .pgf, .pdf_tex, .lua, .xmpdata\nDocuments, images and fonts: .pdf, .png, .jpg, .jpeg, .webp, .eps, .otf, .ttf\n\nGenerated .aux, .log, and similar build files are skipped. Active web formats such as HTML, XML, and SVG are not accepted.',
         }),
       },
       { divider: true },
