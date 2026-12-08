@@ -1,0 +1,3 @@
+# Real LaTeX logs used by the log-parser tests: TeX wraps lines at exactly
+# 79 characters, so these must keep their line endings byte for byte.
+backend/test/fixtures/** -text

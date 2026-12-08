@@ -1,0 +1,118 @@
+Rc files read (in order):
+  NONE
+Latexmk: This is Latexmk, John Collins, 9 March 2026. Version 4.88.
+Latexmk: making output directory 'C:/Users/user0/Documents/texowl-tests/ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp/logs-fixtures/bib-malformed/build'
+No existing .aux file, so I'll make a simple one, and require run of *latex.
+Latexmk: applying rule 'pdflatex'...
+Rule 'pdflatex':  Reasons for rerun
+Category 'other':
+  Rerun of 'pdflatex' forced or previously required:
+    Reason or flag: 'Initial setup'
+
+------------
+Run number 1 of rule 'pdflatex'
+------------
+------------
+Running 'pdflatex  -interaction=nonstopmode -synctex=1 -file-line-error -recorder -output-directory="build"  "main.tex"'
+------------
+This is pdfTeX, Version 3.141592653-2.6-1.40.28 (MiKTeX 25.12) (preloaded format=pdflatex.fmt)
+ restricted \write18 enabled.
+entering extended mode
+
+(C:/Users/user0/Documents/texowl-tests/pppppppppppppppppppppppppppppppppppppppp
+ppppppppppppppppppppppppppp/logs-fixtures/bib-malformed/main.tex
+LaTeX2e <2025-11-01>
+L3 programming layer <2025-12-24>
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/base\article.cls
+Document Class: article 2025/01/22 v1.4n Standard LaTeX document class
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/base\size10.clo))
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/l3backend\l3backend-pdf
+tex.def)
+(C:\Users\user0\Documents\texowl-tests\pppppppppppppppppppppppppppppppppppppppp
+ppppppppppppppppppppppppppp\logs-fixtures\bib-malformed\build\main.aux)
+
+LaTeX Warning: Citation `good' on page 1 undefined on input line 3.
+
+
+LaTeX Warning: Citation `broken' on page 1 undefined on input line 3.
+
+No file main.bbl.
+[1{C:/Users/user0/AppData/Local/MiKTeX/fonts/map/pdftex/pdftex.map}]
+(C:\Users\user0\Documents\texowl-tests\pppppppppppppppppppppppppppppppppppppppp
+ppppppppppppppppppppppppppp\logs-fixtures\bib-malformed\build\main.aux)
+
+LaTeX Warning: There were undefined references.
+
+ )<C:/Users/user0/AppData/Local/Programs/MiKTeX/fonts/type1/public/amsfonts/cm/
+cmbx10.pfb><C:/Users/user0/AppData/Local/Programs/MiKTeX/fonts/type1/public/ams
+fonts/cm/cmr10.pfb>
+Output written on C:\Users\user0\Documents\texowl-tests\ppppppppppppppppppppppp
+pppppppppppppppppppppppppppppppppppppppppppp\logs-fixtures\bib-malformed\build\
+main.pdf (1 page, 23163 bytes).
+SyncTeX written on C:\Users\user0\Documents\texowl-tests\ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\logs-fixtures\bib-malformed\build/main.synctex.gz.
+Transcript written on C:\Users\user0\Documents\texowl-tests\ppppppppppppppppppp
+pppppppppppppppppppppppppppppppppppppppppppppppp\logs-fixtures\bib-malformed\bu
+ild\main.log.
+pdflatex: major issue: So far, you have not checked for MiKTeX updates.
+Latexmk: Getting log file 'build/main.log'
+Latexmk: Examining 'build/main.fls'
+Latexmk: Examining 'build/main.log'
+Latexmk: Missing bbl file 'build/main.bbl' in following:
+ No file main.bbl.
+Latexmk: Log file says output to 'C:/Users/user0/Documents/texowl-tests/ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp/logs-fixtures/bib-malformed/build/main.pdf'
+Latexmk: Using bibtex to make bibliography file(s).
+  ===Source file 'build/main.bbl' for 'pdflatex'
+Create bibtex build/main
+kpsewhich: major issue: So far, you have not checked for MiKTeX updates.
+kpsewhich: major issue: So far, you have not checked for MiKTeX updates.
+Latexmk: Found bibliography file(s):
+  C:/Users/user0/Documents/texowl-tests/ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp/logs-fixtures/bib-malformed/refs.bib
+Latexmk: applying rule 'bibtex build/main'...
+Rule 'bibtex build/main':  Reasons for rerun
+Category 'other':
+  Rerun of 'bibtex build/main' forced or previously required:
+    Reason or flag: 'Initial set up of rule'
+
+------------
+Run number 1 of rule 'bibtex build/main'
+------------
+====== ENV{BIBINPUTS} changed to '/tmp/texowl-tests/pppppppppppppppppppppppppppppppppppppppppppppppppppppppppp/logs-fixtures/bib-malformed;build;/tmp/texowl-tests/pppppppppppppppppppppppppppppppppppppppppppppppppppppppppp/logs-fixtures/bib-malformed/build;C:/Users/user0/Documents/texowl-tests/ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp/logs-fixtures/bib-malformed;C:/Users/user0/Documents/texowl-tests/ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp/logs-fixtures/bib-malformed//;'
+Latexmk: Change directory to 'build/'.
+To assist finding of files in document directory, I set
+  BIBINPUTS='/tmp/texowl-tests/pppppppppppppppppppppppppppppppppppppppppppppppppppppppppp/logs-fixtures/bib-malformed;build;/tmp/texowl-tests/pppppppppppppppppppppppppppppppppppppppppppppppppppppppppp/logs-fixtures/bib-malformed/build;C:/Users/user0/Documents/texowl-tests/ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp/logs-fixtures/bib-malformed;C:/Users/user0/Documents/texowl-tests/ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp/logs-fixtures/bib-malformed//;'
+  BSTINPUTS='/tmp/texowl-tests/pppppppppppppppppppppppppppppppppppppppppppppppppppppppppp/logs-fixtures/bib-malformed;C:/Users/user0/Documents/texowl-tests/ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp/logs-fixtures/bib-malformed//;'.
+------------
+Running 'bibtex  "main.aux"'
+------------
+This is BibTeX, Version 0.99e (MiKTeX 25.12)
+The top-level auxiliary file: main.aux
+The style file: plain.bst
+Database file #1: refs.bib
+Illegal end of database file---line 5 of file refs.bib
+ : @article{after, author={B. Author}, title={After}, journal={J}, year=2001}
+ :                                                                           
+I'm skipping whatever remains of this entry
+Warning--to sort, need author or key in broken
+Warning--empty author in broken
+Warning--empty title in broken
+Warning--empty journal in broken
+Warning--empty year in broken
+(There was 1 error message)
+bibtex: major issue: So far, you have not checked for MiKTeX updates.
+Latexmk: Change directory back to '/tmp/texowl-tests/pppppppppppppppppppppppppppppppppppppppppppppppppppppppppp/logs-fixtures/bib-malformed'
+Latexmk: Summary of warnings from last run of *latex:
+  Latex failed to resolve 2 citation(s)
+Latexmk: ====Problematic refs and citations with line #s in .tex file:
+  Citation `good' on page 1 undefined on input line 3
+  Citation `broken' on page 1 undefined on input line 3
+Latexmk: Errors, so I did not complete making targets
+Collected error summary (may duplicate other messages):
+  bibtex build/main: Bibtex errors: See file 'build/main.blg'
+
+Latexmk: Sometimes, the -f option can be used to get latexmk
+  to try to force complete processing.
+  But normally, you will need to correct the file(s) that caused the
+  error, and then rerun latexmk.
+  In some cases, it is best to clean out generated files before rerunning
+  latexmk after you've corrected the files.
+latexmk: major issue: So far, you have not checked for MiKTeX updates.

@@ -57,7 +57,7 @@ const syncLineTheme = EditorView.baseTheme({
 });
 
 const LatexEditor = forwardRef(({
-  value, onChange, onJumpToPdf, completionIndex, activeFile,
+  value, onChange, onJumpToPdf, completionIndex, activeFile, loadKey,
 }, ref) => {
   const { theme, fontSize, wordWrap } = useSettingsStore();
   const editorRef = useRef(null);
@@ -377,7 +377,9 @@ const LatexEditor = forwardRef(({
       // A fresh state: the old undo steps belong to text that is gone.
       view.setState(EditorState.create({ doc: value, extensions: buildExtensions(filePath) }));
     }
-  }, [value]);
+    // loadKey: a load of another file whose text equals the current one must
+    // still swap documents, or the two files would share one undo history.
+  }, [value, loadKey]);
 
   const hasSelection = contextMenu?.hasSelection;
   const contextItems = [

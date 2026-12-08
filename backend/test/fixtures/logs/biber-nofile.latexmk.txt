@@ -1,0 +1,336 @@
+Rc files read (in order):
+  NONE
+Latexmk: This is Latexmk, John Collins, 9 March 2026. Version 4.88.
+Latexmk: making output directory 'C:/Users/user0/Documents/texowl-tests/ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp/logs-fixtures/biber-nofile/build'
+No existing .aux file, so I'll make a simple one, and require run of *latex.
+Latexmk: applying rule 'pdflatex'...
+Rule 'pdflatex':  Reasons for rerun
+Category 'other':
+  Rerun of 'pdflatex' forced or previously required:
+    Reason or flag: 'Initial setup'
+
+------------
+Run number 1 of rule 'pdflatex'
+------------
+------------
+Running 'pdflatex  -interaction=nonstopmode -synctex=1 -file-line-error -recorder -output-directory="build"  "main.tex"'
+------------
+This is pdfTeX, Version 3.141592653-2.6-1.40.28 (MiKTeX 25.12) (preloaded format=pdflatex.fmt)
+ restricted \write18 enabled.
+entering extended mode
+
+(C:/Users/user0/Documents/texowl-tests/pppppppppppppppppppppppppppppppppppppppp
+ppppppppppppppppppppppppppp/logs-fixtures/biber-nofile/main.tex
+LaTeX2e <2025-11-01>
+L3 programming layer <2025-12-24>
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/base\article.cls
+Document Class: article 2025/01/22 v1.4n Standard LaTeX document class
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/base\size10.clo))
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/biblatex\biblatex.sty
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/generic/pdftexcmds\pdftexcmds
+.sty
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/generic/infwarerr\infwarerr.s
+ty) (C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/generic/iftex\iftex.sty)
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/generic/ltxcmds\ltxcmds.sty))
+ (C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/etoolbox\etoolbox.sty)
+ (C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/graphics\keyval.sty)
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/kvoptions\kvoptions.sty
+
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/kvsetkeys\kvsetkeys.sty
+)) (C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/logreq\logreq.sty
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/logreq\logreq.def))
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/base\ifthen.sty)
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/url\url.sty)
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/biblatex\blx-dm.def)
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/biblatex\blx-compat.def
+) (C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/biblatex\biblatex.def
+)
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/biblatex/bbx\numeric.bb
+x
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/biblatex/bbx\standard.b
+bx))
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/biblatex/cbx\numeric.cb
+x)
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/biblatex\biblatex.cfg)
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/l3kernel\expl3.sty
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/l3backend\l3backend-pdf
+tex.def))
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/biblatex\blx-case-expl3
+.sty
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/l3packages/xparse\xpars
+e.sty)))
+(C:\Users\user0\Documents\texowl-tests\pppppppppppppppppppppppppppppppppppppppp
+ppppppppppppppppppppppppppp\logs-fixtures\biber-nofile\build\main.aux)
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/biblatex/lbx\english.lb
+x)
+No file main.bbl.
+
+LaTeX Warning: Citation 'x' on page 1 undefined on input line 5.
+
+
+LaTeX Warning: Empty bibliography on input line 6.
+
+[1{C:/Users/user0/AppData/Local/MiKTeX/fonts/map/pdftex/pdftex.map}]
+(C:\Users\user0\Documents\texowl-tests\pppppppppppppppppppppppppppppppppppppppp
+ppppppppppppppppppppppppppp\logs-fixtures\biber-nofile\build\main.aux)
+
+LaTeX Warning: There were undefined references.
+
+
+Package biblatex Warning: Please (re)run Biber on the file:
+(biblatex)                main
+(biblatex)                and rerun LaTeX afterwards.
+
+ )<C:/Users/user0/AppData/Local/Programs/MiKTeX/fonts/type1/public/amsfonts/cm/
+cmbx10.pfb><C:/Users/user0/AppData/Local/Programs/MiKTeX/fonts/type1/public/ams
+fonts/cm/cmr10.pfb>
+Output written on C:\Users\user0\Documents\texowl-tests\ppppppppppppppppppppppp
+pppppppppppppppppppppppppppppppppppppppppppp\logs-fixtures\biber-nofile\build\m
+ain.pdf (1 page, 20731 bytes).
+SyncTeX written on C:\Users\user0\Documents\texowl-tests\ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\logs-fixtures\biber-nofile\build/main.synctex.gz.
+Transcript written on C:\Users\user0\Documents\texowl-tests\ppppppppppppppppppp
+pppppppppppppppppppppppppppppppppppppppppppppppp\logs-fixtures\biber-nofile\bui
+ld\main.log.
+pdflatex: major issue: So far, you have not checked for MiKTeX updates.
+Latexmk: Getting log file 'build/main.log'
+Latexmk: Examining 'build/main.fls'
+Latexmk: Examining 'build/main.log'
+Latexmk: Missing bbl file 'build/main.bbl' in following:
+ No file main.bbl.
+Latexmk: Log file says output to 'C:/Users/user0/Documents/texowl-tests/ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp/logs-fixtures/biber-nofile/build/main.pdf'
+Latexmk: Using biber to make bibliography file(s).
+kpsewhich: major issue: So far, you have not checked for MiKTeX updates.
+Latexmk: Bibliography file(s) from .bcf file:
+  nofile.bib
+Bib file(s) not found in search path:
+  nofile.bib
+Sources for biber
+  nofile.bib
+  build/main.bcf
+Latexmk: Veto of running of 'biber build/main' ($bibtex_use=1)
+Latexmk: applying rule 'pdflatex'...
+Rule 'pdflatex':  Reasons for rerun
+Changed files or newly in use/created:
+  build/main.aux
+
+------------
+Run number 2 of rule 'pdflatex'
+------------
+------------
+Running 'pdflatex  -interaction=nonstopmode -synctex=1 -file-line-error -recorder -output-directory="build"  "main.tex"'
+------------
+This is pdfTeX, Version 3.141592653-2.6-1.40.28 (MiKTeX 25.12) (preloaded format=pdflatex.fmt)
+ restricted \write18 enabled.
+entering extended mode
+
+(C:/Users/user0/Documents/texowl-tests/pppppppppppppppppppppppppppppppppppppppp
+ppppppppppppppppppppppppppp/logs-fixtures/biber-nofile/main.tex
+LaTeX2e <2025-11-01>
+L3 programming layer <2025-12-24>
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/base\article.cls
+Document Class: article 2025/01/22 v1.4n Standard LaTeX document class
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/base\size10.clo))
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/biblatex\biblatex.sty
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/generic/pdftexcmds\pdftexcmds
+.sty
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/generic/infwarerr\infwarerr.s
+ty) (C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/generic/iftex\iftex.sty)
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/generic/ltxcmds\ltxcmds.sty))
+ (C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/etoolbox\etoolbox.sty)
+ (C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/graphics\keyval.sty)
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/kvoptions\kvoptions.sty
+
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/kvsetkeys\kvsetkeys.sty
+)) (C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/logreq\logreq.sty
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/logreq\logreq.def))
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/base\ifthen.sty)
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/url\url.sty)
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/biblatex\blx-dm.def)
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/biblatex\blx-compat.def
+) (C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/biblatex\biblatex.def
+)
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/biblatex/bbx\numeric.bb
+x
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/biblatex/bbx\standard.b
+bx))
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/biblatex/cbx\numeric.cb
+x)
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/biblatex\biblatex.cfg)
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/l3kernel\expl3.sty
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/l3backend\l3backend-pdf
+tex.def))
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/biblatex\blx-case-expl3
+.sty
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/l3packages/xparse\xpars
+e.sty)))
+(C:\Users\user0\Documents\texowl-tests\pppppppppppppppppppppppppppppppppppppppp
+ppppppppppppppppppppppppppp\logs-fixtures\biber-nofile\build\main.aux)
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/biblatex/lbx\english.lb
+x)
+No file main.bbl.
+
+LaTeX Warning: Citation 'x' on page 1 undefined on input line 5.
+
+
+LaTeX Warning: Empty bibliography on input line 6.
+
+[1{C:/Users/user0/AppData/Local/MiKTeX/fonts/map/pdftex/pdftex.map}]
+(C:\Users\user0\Documents\texowl-tests\pppppppppppppppppppppppppppppppppppppppp
+ppppppppppppppppppppppppppp\logs-fixtures\biber-nofile\build\main.aux)
+
+LaTeX Warning: There were undefined references.
+
+
+Package biblatex Warning: Please (re)run Biber on the file:
+(biblatex)                main
+(biblatex)                and rerun LaTeX afterwards.
+
+ )<C:/Users/user0/AppData/Local/Programs/MiKTeX/fonts/type1/public/amsfonts/cm/
+cmbx10.pfb><C:/Users/user0/AppData/Local/Programs/MiKTeX/fonts/type1/public/ams
+fonts/cm/cmr10.pfb>
+Output written on C:\Users\user0\Documents\texowl-tests\ppppppppppppppppppppppp
+pppppppppppppppppppppppppppppppppppppppppppp\logs-fixtures\biber-nofile\build\m
+ain.pdf (1 page, 20731 bytes).
+SyncTeX written on C:\Users\user0\Documents\texowl-tests\ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\logs-fixtures\biber-nofile\build/main.synctex.gz.
+Transcript written on C:\Users\user0\Documents\texowl-tests\ppppppppppppppppppp
+pppppppppppppppppppppppppppppppppppppppppppppppp\logs-fixtures\biber-nofile\bui
+ld\main.log.
+pdflatex: major issue: So far, you have not checked for MiKTeX updates.
+Latexmk: Getting log file 'build/main.log'
+Latexmk: Examining 'build/main.fls'
+Latexmk: Examining 'build/main.log'
+Latexmk: Missing bbl file 'build/main.bbl' in following:
+ No file main.bbl.
+Latexmk: Log file says output to 'C:/Users/user0/Documents/texowl-tests/ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp/logs-fixtures/biber-nofile/build/main.pdf'
+Latexmk: Using biber to make bibliography file(s).
+kpsewhich: major issue: So far, you have not checked for MiKTeX updates.
+Latexmk: Bibliography file(s) from .bcf file:
+  nofile.bib
+Bib file(s) not found in search path:
+  nofile.bib
+Sources for biber
+  nofile.bib
+  build/main.bcf
+Latexmk: Veto of running of 'biber build/main' ($bibtex_use=1)
+Latexmk: applying rule 'pdflatex'...
+Rule 'pdflatex':  Reasons for rerun
+Changed files or newly in use/created:
+  C:/Users/user0/Documents/texowl-tests/ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp/logs-fixtures/biber-nofile/build/main.aux
+  build/main.aux
+  build/main.run.xml
+Category 'changed_user':
+  C:/Users/user0/Documents/texowl-tests/ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp/logs-fixtures/biber-nofile/build/main.aux
+
+------------
+Run number 3 of rule 'pdflatex'
+------------
+------------
+Running 'pdflatex  -interaction=nonstopmode -synctex=1 -file-line-error -recorder -output-directory="build"  "main.tex"'
+------------
+This is pdfTeX, Version 3.141592653-2.6-1.40.28 (MiKTeX 25.12) (preloaded format=pdflatex.fmt)
+ restricted \write18 enabled.
+entering extended mode
+
+(C:/Users/user0/Documents/texowl-tests/pppppppppppppppppppppppppppppppppppppppp
+ppppppppppppppppppppppppppp/logs-fixtures/biber-nofile/main.tex
+LaTeX2e <2025-11-01>
+L3 programming layer <2025-12-24>
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/base\article.cls
+Document Class: article 2025/01/22 v1.4n Standard LaTeX document class
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/base\size10.clo))
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/biblatex\biblatex.sty
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/generic/pdftexcmds\pdftexcmds
+.sty
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/generic/infwarerr\infwarerr.s
+ty) (C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/generic/iftex\iftex.sty)
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/generic/ltxcmds\ltxcmds.sty))
+ (C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/etoolbox\etoolbox.sty)
+ (C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/graphics\keyval.sty)
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/kvoptions\kvoptions.sty
+
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/kvsetkeys\kvsetkeys.sty
+)) (C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/logreq\logreq.sty
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/logreq\logreq.def))
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/base\ifthen.sty)
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/url\url.sty)
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/biblatex\blx-dm.def)
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/biblatex\blx-compat.def
+) (C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/biblatex\biblatex.def
+)
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/biblatex/bbx\numeric.bb
+x
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/biblatex/bbx\standard.b
+bx))
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/biblatex/cbx\numeric.cb
+x)
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/biblatex\biblatex.cfg)
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/l3kernel\expl3.sty
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/l3backend\l3backend-pdf
+tex.def))
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/biblatex\blx-case-expl3
+.sty
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/l3packages/xparse\xpars
+e.sty)))
+(C:\Users\user0\Documents\texowl-tests\pppppppppppppppppppppppppppppppppppppppp
+ppppppppppppppppppppppppppp\logs-fixtures\biber-nofile\build\main.aux)
+(C:\Users\user0\AppData\Local\Programs\MiKTeX\tex/latex/biblatex/lbx\english.lb
+x)
+No file main.bbl.
+
+LaTeX Warning: Citation 'x' on page 1 undefined on input line 5.
+
+
+LaTeX Warning: Empty bibliography on input line 6.
+
+[1{C:/Users/user0/AppData/Local/MiKTeX/fonts/map/pdftex/pdftex.map}]
+(C:\Users\user0\Documents\texowl-tests\pppppppppppppppppppppppppppppppppppppppp
+ppppppppppppppppppppppppppp\logs-fixtures\biber-nofile\build\main.aux)
+
+LaTeX Warning: There were undefined references.
+
+
+Package biblatex Warning: Please (re)run Biber on the file:
+(biblatex)                main
+(biblatex)                and rerun LaTeX afterwards.
+
+ )<C:/Users/user0/AppData/Local/Programs/MiKTeX/fonts/type1/public/amsfonts/cm/
+cmbx10.pfb><C:/Users/user0/AppData/Local/Programs/MiKTeX/fonts/type1/public/ams
+fonts/cm/cmr10.pfb>
+Output written on C:\Users\user0\Documents\texowl-tests\ppppppppppppppppppppppp
+pppppppppppppppppppppppppppppppppppppppppppp\logs-fixtures\biber-nofile\build\m
+ain.pdf (1 page, 20731 bytes).
+SyncTeX written on C:\Users\user0\Documents\texowl-tests\ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\logs-fixtures\biber-nofile\build/main.synctex.gz.
+Transcript written on C:\Users\user0\Documents\texowl-tests\ppppppppppppppppppp
+pppppppppppppppppppppppppppppppppppppppppppppppp\logs-fixtures\biber-nofile\bui
+ld\main.log.
+pdflatex: major issue: So far, you have not checked for MiKTeX updates.
+Latexmk: Getting log file 'build/main.log'
+Latexmk: Examining 'build/main.fls'
+Latexmk: Examining 'build/main.log'
+Latexmk: Missing bbl file 'build/main.bbl' in following:
+ No file main.bbl.
+Latexmk: Log file says output to 'C:/Users/user0/Documents/texowl-tests/ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp/logs-fixtures/biber-nofile/build/main.pdf'
+Latexmk: Using biber to make bibliography file(s).
+kpsewhich: major issue: So far, you have not checked for MiKTeX updates.
+Latexmk: Bibliography file(s) from .bcf file:
+  nofile.bib
+Bib file(s) not found in search path:
+  nofile.bib
+Sources for biber
+  nofile.bib
+  build/main.bcf
+Latexmk: Veto of running of 'biber build/main' ($bibtex_use=1)
+
+Latexmk: The following rule(s) were vetoed from being run, because of
+the setting for the non-use/conditional use of bibtex/biber:
+  biber build/main
+Reason: I am configured only to use bibtex/biber if all .bib files exist,
+but the following didn't:
+  nofile.bib
+Latexmk: Summary of warnings from last run of *latex:
+  Latex failed to resolve 1 citation(s)
+Latexmk: ====Problematic refs and citations with line #s in .tex file:
+  Citation 'x' on page 1 undefined on input line 5
+Latexmk: All targets (build/main.pdf) are up-to-date
+
+latexmk: major issue: So far, you have not checked for MiKTeX updates.

@@ -1,10 +1,10 @@
 import express from 'express';
 import db from '../db/database.js';
-import { compileProject, discoverCompileScopes } from '../services/compiler.js';
+import { compileProject, discoverCompileScopes, stopCompile } from '../services/compiler.js';
 import { validateProject } from '../middleware/validateProject.js';
 import { compileLimiter } from '../middleware/rateLimiter.js';
 import { isSafeTexPath } from './projects.js';
-import { flushProjectCheckpoint } from '../services/historyService.js';
+import { tryProjectCheckpoint } from '../services/historyService.js';
 import { findMissingFiles } from '../services/texPackages.js';
 import { ensureTexOnPath } from '../services/texToolchain.js';
 import { scheduleProjectSync } from '../services/syncService.js';
@@ -31,7 +31,8 @@ router.post('/', compileLimiter, validateProject, async (req, res, next) => {
   ensureTexOnPath(); // picks up a TeX installed since the server started
 
   try {
-    await flushProjectCheckpoint(project.id, {
+    // A history problem must never stop a compile.
+    await tryProjectCheckpoint(project.id, {
       trigger: 'compile',
       message: draft ? 'Checkpoint before Draft compile' : 'Checkpoint before compile',
     });
@@ -39,7 +40,7 @@ router.post('/', compileLimiter, validateProject, async (req, res, next) => {
     const durationMs = Date.now() - started;
     if (result.success && !draft && !result.scope) scheduleProjectSync(project.id); // new PDF for the cloud folder
 
-    if (!result.superseded) {
+    if (!result.superseded && !result.cancelled) {
       try {
         db.prepare(
           'INSERT INTO compile_history (project_id, status, duration_ms, log_excerpt) VALUES (?, ?, ?, ?)',
@@ -52,6 +53,7 @@ router.post('/', compileLimiter, validateProject, async (req, res, next) => {
         file,
         success: result.success,
         superseded: result.superseded || false,
+        cancelled: result.cancelled || false,
         timedOut: result.timedOut || false,
         draft,
         clean,
@@ -68,6 +70,11 @@ router.post('/', compileLimiter, validateProject, async (req, res, next) => {
   } catch (error) {
     next(error);
   }
+});
+
+/** POST /api/compile/:id/stop: the Stop button. */
+router.post('/:id/stop', validateProject, (req, res) => {
+  res.json({ data: { stopped: stopCompile(req.project.id) } });
 });
 
 /** GET /api/compile/:id/scopes?file=main.tex */

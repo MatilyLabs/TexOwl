@@ -169,7 +169,7 @@ function FileNode({ node, onSelect, activeFile, mainFile, onMove, onMenu, onDrop
 
 export default function Sidebar({
   projectId, activeFile, onSelectFile, content = '', onJumpToChar,
-  mainFile, onSetMainFile, onFileRenamed, onFileDeleted, onProjectFilesChanged,
+  mainFile, onSetMainFile, onFileRenamed, onFileDeleted, onProjectFilesChanged, onBeforeFileChange,
 }) {
   const dialog = useDialog();
   const [tree, setTree] = useState([]);
@@ -397,13 +397,15 @@ export default function Sidebar({
     const dir = node.path.includes('/') ? node.path.slice(0, node.path.lastIndexOf('/')) : '';
     const newPath = dir ? `${dir}/${newName}` : newName;
     try {
+      // An edit still waiting for autosave is written under the old name first.
+      await onBeforeFileChange?.();
       await api.patch(`${projectFileUrl(projectId, node.path)}/move`, { newPath });
       onFileRenamed?.(node.path, newPath, node.type === 'folder');
       fetchTree();
     } catch (err) {
       await dialog.alert({ title: 'Rename failed', message: err.response?.data?.message || 'TexOwl could not rename this item.', tone: 'danger' });
     }
-  }, [dialog, projectId, fetchTree, onFileRenamed]);
+  }, [dialog, projectId, fetchTree, onFileRenamed, onBeforeFileChange]);
 
   const handleDelete = useCallback(async (node) => {
     const what = node.type === 'folder' ? `the folder "${node.name}" and everything inside it` : `"${node.name}"`;
@@ -415,13 +417,14 @@ export default function Sidebar({
     });
     if (!confirmed) return;
     try {
-      await api.delete(projectFileUrl(projectId, node.path));
-      onFileDeleted?.(node.path, node.type === 'folder');
+      await onBeforeFileChange?.(); // the safety checkpoint then holds the last edit
+      const res = await api.delete(projectFileUrl(projectId, node.path));
+      onFileDeleted?.(node.path, node.type === 'folder', res.data?.mainFile);
       fetchTree();
     } catch (err) {
       await dialog.alert({ title: 'Delete failed', message: err.response?.data?.message || 'TexOwl could not delete this item.', tone: 'danger' });
     }
-  }, [dialog, projectId, fetchTree, onFileDeleted]);
+  }, [dialog, projectId, fetchTree, onFileDeleted, onBeforeFileChange]);
 
   const handleDownload = useCallback((node) => {
     window.open(`${api.defaults.baseURL}${projectFileUrl(projectId, node.path)}?download=1`, '_blank');
@@ -432,6 +435,7 @@ export default function Sidebar({
     const newPath = targetFolder ? `${targetFolder}/${fileName}` : fileName;
     if (newPath === filePath) return;
     try {
+      await onBeforeFileChange?.();
       await api.patch(`${projectFileUrl(projectId, filePath)}/move`, { newPath });
       onFileRenamed?.(filePath, newPath, false);
       fetchTree();
@@ -439,7 +443,7 @@ export default function Sidebar({
       console.error(err);
       await dialog.alert({ title: 'Move failed', message: err.response?.data?.message || 'TexOwl could not move this file.', tone: 'danger' });
     }
-  }, [dialog, projectId, fetchTree, onFileRenamed]);
+  }, [dialog, projectId, fetchTree, onFileRenamed, onBeforeFileChange]);
 
   // ------- context menu -------
 

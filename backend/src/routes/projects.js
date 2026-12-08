@@ -4,7 +4,7 @@ import { v4 as uuidv4 } from 'uuid';
 import fs from 'fs';
 import path from 'path';
 import { copyTemplate } from '../services/templateService.js';
-import { exportProjectAsZip } from '../services/exportService.js';
+import { exportFolderName, exportProjectAsZip } from '../services/exportService.js';
 import { getOutputPdfPath, cleanBuild } from '../services/compiler.js';
 import { scheduleProjectSync } from '../services/syncService.js';
 import { projectPath, resolveInProject, hasCustomLocation, registerProjectLocation } from '../config/paths.js';
@@ -14,7 +14,7 @@ import { TEMPLATES, COMPILERS } from '../../../shared/constants.js';
 import { ensureProjectHistory, removeProjectHistory } from '../services/historyService.js';
 import multer from 'multer';
 import { uploadQuarantineDir } from '../config/paths.js';
-import { FILE_LIMITS, uploadedFileName } from '../security/filePolicy.js';
+import { FILE_LIMITS, isIgnoredBuildArtifact, uploadedFileName } from '../security/filePolicy.js';
 import { requireLocalAction } from '../middleware/localAction.js';
 import { importGithub, importUpload } from '../services/projectImport.js';
 import { openTexFile } from '../services/openPath.js';
@@ -30,7 +30,13 @@ export function isSafeTexPath(projectId, file) {
 
 const router = express.Router();
 
-const safeName = (name) => name.replace(/[^a-z0-9]/gi, '_');
+// A download name for the project: an ASCII fallback plus the real name
+// (RFC 5987), so non-English project names download under their own name.
+const attachment = (name, extension) => {
+  const base = exportFolderName(name);
+  const ascii = base.normalize('NFKD').replace(/[^ -~]/g, '').replace(/[\\"%;]/g, '').trim() || 'project';
+  return `attachment; filename="${ascii}${extension}"; filename*=UTF-8''${encodeURIComponent(base + extension).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`;
+};
 
 // GET /api/projects - all non-archived projects
 router.get('/', (req, res, next) => {
@@ -219,8 +225,13 @@ router.put('/:id', validateProject, (req, res, next) => {
   if (compiler != null && !COMPILERS.includes(compiler)) {
     return res.status(400).json({ error: true, message: 'Unknown compiler' });
   }
-  if (main_file != null && !isSafeTexPath(req.project.id, main_file)) {
-    return res.status(400).json({ error: true, message: 'Invalid main file path' });
+  // The main document must be an existing .tex file (not a folder, not gone).
+  const mainFileExists = () => {
+    try { return fs.statSync(resolveInProject(req.project.id, main_file)).isFile(); } catch { return false; }
+  };
+  if (main_file != null && (!isSafeTexPath(req.project.id, main_file)
+      || !/\.tex$/i.test(main_file) || !mainFileExists())) {
+    return res.status(400).json({ error: true, message: 'The main document must be an existing .tex file in this project.' });
   }
   try {
     db.prepare(`
@@ -283,7 +294,22 @@ router.post('/:id/duplicate', validateProject, async (req, res, next) => {
       newId, `${project.name} (Copy)`, project.compiler, project.main_file, project.user_id,
     );
 
-    fs.cpSync(projectPath(project.id), projectPath(newId), { recursive: true });
+    // Project files only: a folder opened from disk may also hold a Git
+    // repository, node_modules, build files and links.
+    const sourceRoot = projectPath(project.id);
+    fs.cpSync(sourceRoot, projectPath(newId), {
+      recursive: true,
+      filter: (source) => {
+        if (source === sourceRoot) return true;
+        const name = path.basename(source);
+        if (name === '.git' || name === 'node_modules' || name.endsWith('.texowl-tmp')) return false;
+        try {
+          const stat = fs.lstatSync(source);
+          if (stat.isSymbolicLink()) return false;
+          return stat.isDirectory() || !isIgnoredBuildArtifact(name);
+        } catch { return false; }
+      },
+    });
 
     const files = db.prepare('SELECT * FROM files WHERE project_id = ?').all(project.id);
     const insertFile = db.prepare('INSERT INTO files (id, project_id, path, type, size_bytes) VALUES (?, ?, ?, ?, ?)');
@@ -311,7 +337,7 @@ router.get('/:id/zip', validateProject, async (req, res, next) => {
   try {
     const zipBuffer = await exportProjectAsZip(req.project.id, req.project.name);
     res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', `attachment; filename="${safeName(req.project.name)}.zip"`);
+    res.setHeader('Content-Disposition', attachment(req.project.name, '.zip'));
     res.send(zipBuffer);
   } catch (error) {
     next(error);
@@ -343,7 +369,7 @@ router.get('/:id/pdf', validateProject, (req, res) => {
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Cache-Control', 'no-store'); // always the latest compile
   if (req.query.download) {
-    res.setHeader('Content-Disposition', `attachment; filename="${safeName(req.project.name)}.pdf"`);
+    res.setHeader('Content-Disposition', attachment(req.project.name, '.pdf'));
   }
   fs.createReadStream(pdfPath).pipe(res);
 });

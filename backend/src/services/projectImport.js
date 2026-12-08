@@ -178,6 +178,37 @@ export function detectMainFile(files) {
   return docs[0]?.path || null;
 }
 
+/**
+ * The most likely main document among a project folder's .tex files (as
+ * detectMainFile ranks them), or null when there is none. Hidden folders and
+ * node_modules are skipped; at most 500 files and 256 KB of each are read.
+ */
+export function chooseMainFile(root) {
+  const files = [];
+  const walk = (dir, rel, depth) => {
+    if (depth > 8 || files.length >= 500) return;
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+      const relPath = rel ? `${rel}/${entry.name}` : entry.name;
+      const abs = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(abs, relPath, depth + 1);
+      else if (entry.isFile() && /\.tex$/i.test(entry.name) && files.length < 500) {
+        try {
+          const fd = fs.openSync(abs, 'r');
+          const buffer = Buffer.alloc(256 * 1024);
+          const length = fs.readSync(fd, buffer, 0, buffer.length, 0);
+          fs.closeSync(fd);
+          files.push({ path: relPath, buffer: buffer.subarray(0, length) });
+        } catch { /* unreadable: not a candidate */ }
+      }
+    }
+  };
+  walk(root, '', 0);
+  return detectMainFile(files);
+}
+
 /** "% !TEX program = xelatex", or fontspec-style packages, choose the engine. */
 export function detectCompiler(files, mainFile) {
   const main = files.find((f) => f.path === mainFile);

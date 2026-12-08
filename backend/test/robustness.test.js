@@ -1,0 +1,240 @@
+/**
+ * Regression tests for the crash, data-loss and safety fixes of 1.0.3:
+ * a folder path crashing the server, DNS rebinding and cross-site form
+ * posts, saves in Git-repository folders, case-only renames, racing moves,
+ * deleting the main document, export zip names, the Stop button and the
+ * socket save replies.
+ */
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import http from 'node:http';
+import path from 'node:path';
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import WebSocket from 'ws';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PORT = 3797;
+const BASE = `http://localhost:${PORT}/api`;
+const DATA = path.join(__dirname, '..', 'data-robustness-test');
+const LOCAL = { 'Content-Type': 'application/json', 'X-TexOwl': '1' };
+
+let server;
+
+const call = async (url, { method = 'GET', body, headers = LOCAL } = {}) => {
+  const resp = await fetch(`${BASE}${url}`, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  const text = await resp.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch { /* not JSON */ }
+  return { status: resp.status, body: json, text, headers: resp.headers };
+};
+
+/** A raw request with a chosen Host header (fetch does not allow setting it). */
+const rawRequest = (urlPath, host) => new Promise((resolve, reject) => {
+  const req = http.request({ host: '127.0.0.1', port: PORT, path: urlPath, headers: { Host: host } }, (res) => {
+    res.resume();
+    res.on('end', () => resolve(res.statusCode));
+  });
+  req.on('error', reject);
+  req.end();
+});
+
+const alive = async () => (await call('/health')).status === 200;
+
+const newProject = async (name, template = 'article') => {
+  const created = await call('/projects', { method: 'POST', body: { name, template } });
+  assert.equal(created.status, 201, created.text);
+  return created.body.data;
+};
+
+const projectDir = (id) => path.join(DATA, 'projects', id);
+
+before(async () => {
+  fs.rmSync(DATA, { recursive: true, force: true });
+  server = spawn(process.execPath, ['src/index.js'], {
+    cwd: path.join(__dirname, '..'),
+    env: { ...process.env, PORT: String(PORT), DATA_DIR: DATA, NODE_ENV: 'test', LATEX_TIMEOUT: '90000' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  const deadline = Date.now() + 15000;
+  for (;;) {
+    try { if (await alive()) break; } catch { /* not up yet */ }
+    if (Date.now() > deadline) throw new Error('Server did not start within 15s');
+    await new Promise((r) => setTimeout(r, 250));
+  }
+});
+
+after(async () => {
+  if (server) {
+    server.kill();
+    if (process.platform === 'win32') spawn('taskkill', ['/pid', String(server.pid), '/T', '/F'], { windowsHide: true });
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  fs.rmSync(DATA, { recursive: true, force: true });
+});
+
+test('a folder requested as a file is refused and the server keeps running', async () => {
+  const project = await newProject('Folder GET');
+  assert.equal((await call(`/projects/${project.id}/files`, { method: 'POST', body: { path: 'figs', isFolder: true } })).status, 200);
+  assert.equal((await call(`/projects/${project.id}/files/figs`)).status, 400);
+  assert.equal((await call(`/projects/${project.id}/files/figs?download=1`)).status, 400);
+  assert.ok(await alive(), 'server still answers');
+});
+
+test('requests addressed to another host name are refused (DNS rebinding)', async () => {
+  assert.equal(await rawRequest('/api/projects', `localhost:${PORT}`), 200);
+  assert.equal(await rawRequest('/api/projects', `127.0.0.1:${PORT}`), 200);
+  assert.equal(await rawRequest('/api/projects', `attacker.example:${PORT}`), 403);
+  assert.equal(await rawRequest('/', `attacker.example:${PORT}`), 403);
+});
+
+test('a socket from a rebound host name is refused', async () => {
+  const outcome = await new Promise((resolve) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`, { headers: { Host: `attacker.example:${PORT}` } });
+    ws.on('open', () => { ws.close(); resolve('open'); });
+    ws.on('error', () => resolve('refused'));
+  });
+  assert.equal(outcome, 'refused');
+});
+
+test('changes without TexOwl\'s header (a cross-site form post) are refused', async () => {
+  const before = (await call('/projects')).body.data.length;
+  const form = await fetch(`${BASE}/projects`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: 'name=Forged&template=article',
+  });
+  assert.equal(form.status, 403);
+  assert.equal((await call('/projects')).body.data.length, before);
+});
+
+test('a project folder that is also a large Git repository still saves', async () => {
+  const project = await newProject('Git folder');
+  const objects = path.join(projectDir(project.id), '.git', 'objects');
+  fs.mkdirSync(objects, { recursive: true });
+  for (let i = 0; i < 2100; i += 1) fs.writeFileSync(path.join(objects, `o${i}`), 'x');
+  const saved = await call(`/projects/${project.id}/files/main.tex`, {
+    method: 'PUT', body: { content: '\\documentclass{article}\\begin{document}Saved.\\end{document}\n' },
+  });
+  assert.equal(saved.status, 200, saved.text);
+  const leftovers = fs.readdirSync(projectDir(project.id)).filter((name) => name.endsWith('.texowl-tmp'));
+  assert.deepEqual(leftovers, [], 'the atomic save leaves no temporary file');
+});
+
+test('a case-only rename works', async () => {
+  const project = await newProject('Case rename');
+  await call(`/projects/${project.id}/files`, { method: 'POST', body: { path: 'Chapter1.tex' } });
+  const moved = await call(`/projects/${project.id}/files/Chapter1.tex/move`, { method: 'PATCH', body: { newPath: 'chapter1.tex' } });
+  assert.equal(moved.status, 200, moved.text);
+  assert.ok(fs.readdirSync(projectDir(project.id)).includes('chapter1.tex'));
+  assert.ok(!fs.readdirSync(projectDir(project.id)).includes('Chapter1.tex'));
+});
+
+test('two moves to the same name never overwrite a file', async () => {
+  const project = await newProject('Racing moves');
+  await call(`/projects/${project.id}/files`, { method: 'POST', body: { path: 'one.tex' } });
+  await call(`/projects/${project.id}/files`, { method: 'POST', body: { path: 'two.tex' } });
+  await call(`/projects/${project.id}/files/one.tex`, { method: 'PUT', body: { content: 'ONE' } });
+  await call(`/projects/${project.id}/files/two.tex`, { method: 'PUT', body: { content: 'TWO' } });
+  const results = await Promise.all([
+    call(`/projects/${project.id}/files/one.tex/move`, { method: 'PATCH', body: { newPath: 'dst.tex' } }),
+    call(`/projects/${project.id}/files/two.tex/move`, { method: 'PATCH', body: { newPath: 'dst.tex' } }),
+  ]);
+  assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
+  const texts = fs.readdirSync(projectDir(project.id))
+    .filter((name) => ['one.tex', 'two.tex', 'dst.tex'].includes(name))
+    .map((name) => fs.readFileSync(path.join(projectDir(project.id), name), 'utf8'))
+    .sort();
+  assert.deepEqual(texts, ['ONE', 'TWO'], 'both texts still exist');
+});
+
+test('deleting the main document chooses another one', async () => {
+  const project = await newProject('Main delete');
+  const doc = '\\documentclass{article}\n\\begin{document}\nSecond.\n\\end{document}\n';
+  await call(`/projects/${project.id}/files`, { method: 'POST', body: { path: 'other/paper.tex' } });
+  await call(`/projects/${project.id}/files/other/paper.tex`, { method: 'PUT', body: { content: doc } });
+  const removed = await call(`/projects/${project.id}/files/main.tex`, { method: 'DELETE' });
+  assert.equal(removed.status, 200, removed.text);
+  assert.equal(removed.body.mainFile, 'other/paper.tex');
+  assert.equal((await call(`/projects/${project.id}`)).body.data.main_file, 'other/paper.tex');
+
+  // The main document cannot be set to a folder or a missing file.
+  assert.equal((await call(`/projects/${project.id}`, { method: 'PUT', body: { main_file: 'other' } })).status, 400);
+  assert.equal((await call(`/projects/${project.id}`, { method: 'PUT', body: { main_file: 'gone.tex' } })).status, 400);
+});
+
+test('an exported zip has a safe folder name and no Git data', async () => {
+  const project = await newProject('Thèse/draft: v2?');
+  fs.mkdirSync(path.join(projectDir(project.id), '.git'), { recursive: true });
+  fs.writeFileSync(path.join(projectDir(project.id), '.git', 'config'), '[core]');
+  fs.writeFileSync(path.join(projectDir(project.id), 'main.aux'), 'build');
+  const resp = await fetch(`${BASE}/projects/${project.id}/zip`);
+  assert.equal(resp.status, 200);
+  assert.match(resp.headers.get('content-disposition'), /filename\*=UTF-8''Th%C3%A8se-draft-%20v2-\.zip/);
+  const zip = Buffer.from(await resp.arrayBuffer()).toString('latin1');
+  assert.ok(zip.includes('main.tex'));
+  assert.ok(!zip.includes('.git/config'), 'no Git data');
+  assert.ok(!zip.includes('main.aux'), 'no build files');
+  assert.ok(!/Th.{1,2}se\/draft/.test(zip), 'no slash from the project name in the folder name');
+});
+
+test('the Stop button ends a compile that would loop forever', async () => {
+  const project = await newProject('Endless');
+  await call(`/projects/${project.id}/files/main.tex`, {
+    method: 'PUT', body: { content: '\\documentclass{article}\n\\begin{document}\n\\def\\a{\\a}\\a\n\\end{document}\n' },
+  });
+  const started = Date.now();
+  const compiling = call('/compile', { method: 'POST', body: { projectId: project.id } });
+  await new Promise((r) => setTimeout(r, 3000));
+  const stop = await call(`/compile/${project.id}/stop`, { method: 'POST' });
+  assert.equal(stop.status, 200);
+  const result = await compiling;
+  assert.equal(result.body.data.cancelled, true, result.text);
+  assert.ok(Date.now() - started < 20000, 'stopped well before the timeout');
+
+  // The project compiles normally afterwards.
+  await call(`/projects/${project.id}/files/main.tex`, {
+    method: 'PUT', body: { content: '\\documentclass{article}\n\\begin{document}\nFine.\n\\end{document}\n' },
+  });
+  const again = await call('/compile', { method: 'POST', body: { projectId: project.id } });
+  assert.equal(again.body.data.success, true, again.text);
+});
+
+test('a Git lock left by a killed checkpoint does not block compiling or file changes', async () => {
+  const project = await newProject('Stale lock');
+  const lock = path.join(DATA, 'repositories', `${project.id}.git`, 'index.lock');
+  fs.writeFileSync(lock, '');
+  const old = new Date(Date.now() - 5 * 60 * 1000);
+  fs.utimesSync(lock, old, old);
+  const created = await call(`/projects/${project.id}/files`, { method: 'POST', body: { path: 'notes.tex' } });
+  assert.equal(created.status, 200, created.text);
+  assert.equal(fs.existsSync(lock), false, 'the stale lock was cleared');
+
+  // A fresh lock (a git process may still be running) is left alone, and
+  // compiling goes ahead anyway.
+  fs.writeFileSync(lock, '');
+  const compiled = await call('/compile', { method: 'POST', body: { projectId: project.id } });
+  assert.equal(compiled.status, 200, compiled.text);
+  assert.equal(compiled.body.data.success, true, compiled.text);
+  fs.rmSync(lock, { force: true });
+});
+
+test('socket save replies name the save they answer', async () => {
+  const project = await newProject('Socket replies');
+  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`);
+  await new Promise((resolve, reject) => { ws.on('open', resolve); ws.on('error', reject); });
+  const ask = (message) => new Promise((resolve) => {
+    ws.once('message', (data) => resolve(JSON.parse(data)));
+    ws.send(JSON.stringify(message));
+  });
+  const saved = await ask({ type: 'save', projectId: project.id, path: 'main.tex', seq: 7, content: '% saved\n' });
+  assert.equal(saved.type, 'saved');
+  assert.equal(saved.seq, 7);
+  const failed = await ask({ type: 'save', projectId: project.id, path: 'figure.png', seq: 8, content: 'x' });
+  assert.equal(failed.type, 'error');
+  assert.equal(failed.seq, 8);
+  assert.equal(failed.path, 'figure.png');
+  ws.close();
+});

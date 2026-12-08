@@ -4,6 +4,7 @@ import path from 'path';
 import fs from 'fs';
 import { projectPath, buildPath, resolveInProject } from '../config/paths.js';
 import { parseLatexLog } from '../utils/parseLatexLog.js';
+import { parseBibLog, bibLogIsCurrent, parseLatexmkBibMessages } from '../utils/parseBibLog.js';
 import { validateRelativePath } from '../security/filePolicy.js';
 import { runTool, whichTool } from './texToolchain.js';
 
@@ -494,8 +495,40 @@ function killTree(child, projectId) {
   }
 }
 
-/** Run one compiler process with a hard timeout. Resolves {code, output, timedOut}. */
+// Builds whose last run had a bibliography error: the next run uses -f.
+const bibErrorBuilds = new Set();
+
+// The Stop button: projects whose compile the user stopped, and the compiler
+// process each project is running now (so it can be killed).
+const stoppedProjects = new Set();
+const runningCompilers = new Map(); // projectId -> { child, stop }
+
+/**
+ * Stop a project's compile: a queued one is dropped, a running one is killed
+ * with its whole process tree, and any further pass of it (latexmk reruns)
+ * does not start. Returns true when there was something to stop.
+ */
+export function stopCompile(projectId) {
+  let stopped = false;
+  for (let i = waiting.length - 1; i >= 0; i -= 1) {
+    if (waiting[i].projectId !== projectId) continue;
+    waiting[i].resolve({ success: false, cancelled: true, log: 'Compile stopped.', parsedLog: [] });
+    waiting.splice(i, 1);
+    stopped = true;
+  }
+  if (activeProjects.has(projectId)) {
+    stoppedProjects.add(projectId);
+    runningCompilers.get(projectId)?.stop();
+    stopped = true;
+  }
+  return stopped;
+}
+
+/** Run one compiler process with a hard timeout. Resolves {code, output, timedOut, cancelled}. */
 function runCompiler(cmd, args, cwd, killNeedle, extraEnv = {}) {
+  if (stoppedProjects.has(killNeedle)) {
+    return Promise.resolve({ code: null, output: '', timedOut: false, cancelled: true });
+  }
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, {
       cwd,
@@ -519,12 +552,14 @@ function runCompiler(cmd, args, cwd, killNeedle, extraEnv = {}) {
 
     let output = '';
     let timedOut = false;
+    let cancelled = false;
     let settled = false;
     const finish = (code) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      resolve({ code, output, timedOut });
+      if (runningCompilers.get(killNeedle)?.child === child) runningCompilers.delete(killNeedle);
+      resolve({ code, output, timedOut, cancelled });
     };
 
     const timer = setTimeout(() => {
@@ -534,12 +569,22 @@ function runCompiler(cmd, args, cwd, killNeedle, extraEnv = {}) {
       setTimeout(() => finish(null), 5000);
     }, LATEX_TIMEOUT);
 
+    runningCompilers.set(killNeedle, {
+      child,
+      stop: () => {
+        cancelled = true;
+        killTree(child, killNeedle);
+        setTimeout(() => finish(null), 5000);
+      },
+    });
+
     child.stdout.on('data', (d) => { output += d.toString(); });
     child.stderr.on('data', (d) => { output += d.toString(); });
     child.on('error', (err) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      if (runningCompilers.get(killNeedle)?.child === child) runningCompilers.delete(killNeedle);
       reject(err);
     });
     // 'exit', NOT 'close': an orphaned grandchild (e.g. pdflatex spawned by
@@ -608,7 +653,11 @@ function enqueue(projectId, job) {
  * @returns {Promise<{success, log, parsedLog, timedOut?, pdfFile?}>}
  */
 export const compileProject = (projectId, file = 'main.tex', compiler = 'pdflatex', options = {}) =>
-  enqueue(projectId, () => doCompile(projectId, file, compiler, options));
+  enqueue(projectId, () => {
+    stoppedProjects.delete(projectId); // a new compile: an earlier Stop is done
+    return doCompile(projectId, file, compiler, options)
+      .finally(() => stoppedProjects.delete(projectId));
+  });
 
 async function doCompile(projectId, file, compiler, { draft = false, scope = null, clean = false } = {}) {
   const srcDir = projectPath(projectId);
@@ -720,6 +769,10 @@ async function doCompile(projectId, file, compiler, { draft = false, scope = nul
       // A freshly converted figure may be one the last run could not find,
       // which latexmk does not track: force a rebuild in that case.
       ...(epsConverted > 0 ? ['-g'] : []),
+      // After a BibTeX/Biber error latexmk stops at that rule on later runs
+      // too, so edits never reach the PDF until the .bib is fixed. -f (force
+      // mode) carries on to LaTeX; the bibliography error is still reported.
+      ...(bibErrorBuilds.has(`${outDir}|${compileTarget}`) ? ['-f'] : []),
       '-interaction=nonstopmode',
       '-synctex=1',
       '-file-line-error',
@@ -793,6 +846,11 @@ async function doCompile(projectId, file, compiler, { draft = false, scope = nul
     }
   }
 
+  // Stopped with the Stop button: the half-written build is not reported.
+  if (result?.cancelled || stoppedProjects.has(projectId)) {
+    return { success: false, cancelled: true, log: 'Compile stopped.', parsedLog: [] };
+  }
+
   let logContent = result.output;
   if (fs.existsSync(logPath)) {
     try { logContent = fs.readFileSync(logPath, 'utf-8'); } catch { /* keep stdout */ }
@@ -805,6 +863,25 @@ async function doCompile(projectId, file, compiler, { draft = false, scope = nul
   }
 
   const parsedLog = parseLatexLog(logContent, { rootDirs: [srcDir, outDir] });
+  // BibTeX/Biber failures are only in <jobname>.blg (or, for a missing .bib,
+  // in latexmk's output); LaTeX's log just shows undefined citations.
+  if (usedLatexmk && !result.timedOut) {
+    const bibEntries = parseLatexmkBibMessages(result.output);
+    const blgPath = path.join(outDir, `${fileBase}.blg`);
+    if (bibLogIsCurrent(result.output) && fs.existsSync(blgPath)) {
+      try {
+        bibEntries.push(...parseBibLog(fs.readFileSync(blgPath, 'utf-8'), {
+          rootDirs: [srcDir, outDir],
+          searchDirs: [path.dirname(absTarget), srcDir],
+        }));
+      } catch { /* unreadable .blg: the LaTeX log still stands */ }
+    }
+    parsedLog.unshift(...bibEntries.filter((e) => e.type === 'error'));
+    parsedLog.push(...bibEntries.filter((e) => e.type !== 'error'));
+    // Remember a bibliography error for the next build's -f (see latexmkArgs).
+    if (bibEntries.some((e) => e.type === 'error')) bibErrorBuilds.add(`${outDir}|${compileTarget}`);
+    else bibErrorBuilds.delete(`${outDir}|${compileTarget}`);
+  }
   if (result.timedOut) {
     parsedLog.unshift({
       type: 'error', line: null,

@@ -1,0 +1,11 @@
+[0] Config.pm:328> INFO - This is Biber 2.21
+[0] Config.pm:331> INFO - Logfile is 'build/main.blg'
+[74] biber-MSWIN64:342> INFO - === 
+[105] Biber.pm:421> INFO - Reading 'build/main.bcf'
+[178] Biber.pm:1002> INFO - Found 3 citekeys in bib section 0
+[186] Biber.pm:4487> INFO - Processing section 0
+[193] Biber.pm:4678> INFO - Looking for bibtex file 'bib/refs.bib' for section 0
+[242] bibtex.pm:1713> INFO - LaTeX decoding ...
+[254] bibtex.pm:1519> INFO - Found BibTeX data source 'bib/refs.bib'
+[275] Utils.pm:479> ERROR - BibTeX subsystem: C:\Users\user0\AppData\Local\Temp\biber_tmp_ytSc\8fe4c9854184545302f21ebf0d47516c_83672.utf8, line 4, syntax error: found "title", expected end of entry ("}" or ")") (skipping to next "@")
+[276] Biber.pm:137> INFO - ERRORS: 1

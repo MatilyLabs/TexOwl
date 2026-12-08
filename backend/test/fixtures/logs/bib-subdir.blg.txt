@@ -1,0 +1,56 @@
+This is BibTeX, Version 0.99e
+Capacity: max_strings=200000, hash_size=200000, hash_prime=170003
+The top-level auxiliary file: main.aux
+Reallocating 'name_of_file' (item size: 1) to 6 items.
+The style file: plain.bst
+Reallocating 'name_of_file' (item size: 1) to 9 items.
+Database file #1: bib/refs.bib
+I was expecting a `,' or a `}'---line 2 of file bib/refs.bib
+ : @article{bad, author={A. Author} 
+ :                                  title={Missing comma}, journal={J}, year=2000}
+I'm skipping whatever remains of this entry
+Warning--empty title in bad
+Warning--empty journal in bad
+Warning--empty year in bad
+You've used 2 entries,
+            2118 wiz_defined-function locations,
+            503 strings with 4014 characters,
+and the built_in function-call counts, 418 in all, are:
+= -- 35
+> -- 14
+< -- 0
++ -- 6
+- -- 4
+* -- 24
+:= -- 82
+add.period$ -- 4
+call.type$ -- 2
+change.case$ -- 7
+chr.to.int$ -- 0
+cite$ -- 5
+duplicate$ -- 20
+empty$ -- 35
+format.name$ -- 4
+if$ -- 78
+int.to.chr$ -- 0
+int.to.str$ -- 2
+missing$ -- 2
+newline$ -- 11
+num.names$ -- 4
+pop$ -- 14
+preamble$ -- 1
+purify$ -- 6
+quote$ -- 0
+skip$ -- 12
+stack$ -- 0
+substring$ -- 10
+swap$ -- 1
+text.length$ -- 0
+text.prefix$ -- 0
+top$ -- 0
+type$ -- 8
+warning$ -- 3
+while$ -- 4
+width$ -- 3
+write$ -- 17
+(There was 1 error message)

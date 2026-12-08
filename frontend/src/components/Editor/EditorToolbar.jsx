@@ -2,7 +2,7 @@ import React from 'react';
 import {
   Bold, BookOpen, Crosshair, Heading, ImagePlus, Italic, Link,
   Check, ChevronDown, Columns2, ExternalLink, FileCode2, FileType2,
-  ImageOff, List, Maximize2, Play, Redo2, RefreshCw, Save, Search, Settings, Sigma, Table2, Undo2, X,
+  ImageOff, List, Maximize2, Play, Redo2, RefreshCw, Save, Search, Settings, Sigma, Square, Table2, Undo2, X,
 } from 'lucide-react';
 import { useSettingsStore } from '../../store/settingsStore.js';
 
@@ -28,8 +28,8 @@ const layoutOptions = [
 ];
 
 export default function EditorToolbar({
-  onCompile, onCompileDraft, onCompileScope, onCompileClean, onSave, onJumpToPdf, onEditorCommand,
-  lastSaved, compiling, previewIsDraft = false, previewScope = null,
+  onCompile, onStopCompile, onCompileDraft, onCompileScope, onCompileClean, onSave, onJumpToPdf, onEditorCommand,
+  lastSaved, saveProblem = null, compiling, previewIsDraft = false, previewScope = null,
   currentCompileScope = null, compileScopeCount = 0, compileScopeReason = null,
   workspaceMode = 'split', onWorkspaceModeChange,
   focusMode = false, onFocusModeChange, onOpenPdf,
@@ -73,7 +73,15 @@ export default function EditorToolbar({
         >
           <Save size={14} /> Save
         </button>
-        {lastSaved && (
+        {saveProblem ? (
+          <span
+            role="alert"
+            title={`${saveProblem} TexOwl keeps your text and tries again.`}
+            className="ml-2 rounded-full border border-danger/40 bg-danger/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-danger"
+          >
+            Not saved · retrying
+          </span>
+        ) : lastSaved && (
           <span className="text-[10px] text-good font-bold ml-2 opacity-80 hidden sm:inline-block uppercase tracking-wider">
             Saved {new Date(lastSaved).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
           </span>
@@ -229,13 +237,23 @@ export default function EditorToolbar({
 
         <div className="relative" ref={compileRef}>
           <div className="flex overflow-hidden rounded shadow-lg shadow-accent/10">
-            <button
-              onClick={onCompile}
-              disabled={compiling}
-              className="flex items-center gap-1.5 bg-accent px-5 py-1 text-sm font-bold uppercase tracking-tight text-accent-ink transition hover:bg-accent-hi disabled:cursor-wait disabled:opacity-60"
-            >
-              <Play size={14} fill="currentColor" /> {compiling ? 'Compiling' : 'Compile'}
-            </button>
+            {compiling && onStopCompile ? (
+              <button
+                onClick={onStopCompile}
+                title="Stop this compile"
+                className="flex items-center gap-1.5 bg-accent px-5 py-1 text-sm font-bold uppercase tracking-tight text-accent-ink transition hover:bg-accent-hi"
+              >
+                <Square size={12} fill="currentColor" /> Stop
+              </button>
+            ) : (
+              <button
+                onClick={onCompile}
+                disabled={compiling}
+                className="flex items-center gap-1.5 bg-accent px-5 py-1 text-sm font-bold uppercase tracking-tight text-accent-ink transition hover:bg-accent-hi disabled:cursor-wait disabled:opacity-60"
+              >
+                <Play size={14} fill="currentColor" /> {compiling ? 'Compiling' : 'Compile'}
+              </button>
+            )}
             <button
               onClick={() => setShowCompileMenu((current) => !current)}
               disabled={compiling}

@@ -1,0 +1,11 @@
+[0] Config.pm:328> INFO - This is Biber 2.21
+[0] Config.pm:331> INFO - Logfile is 'build/main.blg'
+[78] biber-MSWIN64:342> INFO - === 
+[114] Biber.pm:421> INFO - Reading 'build/main.bcf'
+[193] Biber.pm:1002> INFO - Found 2 citekeys in bib section 0
+[202] Biber.pm:4487> INFO - Processing section 0
+[210] Biber.pm:4678> INFO - Looking for bibtex file 'refs.bib' for section 0
+[262] bibtex.pm:1713> INFO - LaTeX decoding ...
+[271] bibtex.pm:1519> INFO - Found BibTeX data source 'refs.bib'
+[305] Utils.pm:479> ERROR - BibTeX subsystem: C:\Users\user0\AppData\Local\Temp\biber_tmp_pjls\8fe4c9854184545302f21ebf0d47516c_27852.utf8, line 6, syntax error: at end of input, expected one of: number, name (entry type, key, field, or macro name) or quoted string ({...} or "...")
+[306] Biber.pm:137> INFO - ERRORS: 1

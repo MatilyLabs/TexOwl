@@ -59,7 +59,8 @@ function enqueue(projectId, operation) {
 }
 
 function gitArgs(projectId, args, { workTree = true } = {}) {
-  const base = [`--git-dir=${repositoryPath(projectId)}`];
+  // core.longpaths: deep thesis folders pass Windows' 260-character limit.
+  const base = ['-c', 'core.longpaths=true', `--git-dir=${repositoryPath(projectId)}`];
   if (workTree) base.push(`--work-tree=${projectPath(projectId)}`);
   return [...base, ...args];
 }
@@ -162,8 +163,20 @@ async function ensureRepositoryInternal(projectId) {
   return repoDir;
 }
 
+// Git operations for one project run one at a time (enqueue), so an
+// index.lock seen here was left by a git process that was killed (quit,
+// update, crash). Left in place it fails every later checkpoint.
+const STALE_LOCK_MS = 30_000;
+function clearStaleIndexLock(projectId) {
+  const lock = path.join(repositoryPath(projectId), 'index.lock');
+  try {
+    if (Date.now() - fs.statSync(lock).mtimeMs > STALE_LOCK_MS) fs.rmSync(lock, { force: true });
+  } catch { /* no lock */ }
+}
+
 async function checkpointInternal(projectId, options = {}) {
   if (!options.skipEnsure) await ensureRepositoryInternal(projectId);
+  clearStaleIndexLock(projectId);
   await runGit(projectId, ['add', '--all', '--', '.']);
   const changed = await stagedChangesExist(projectId);
   if (!changed && !options.allowEmpty) {
@@ -175,7 +188,9 @@ async function checkpointInternal(projectId, options = {}) {
   const subject = cleanText(options.message, label ? `Version: ${label}` : 'TexOwl checkpoint');
   const metadata = [`TexOwl-Trigger: ${trigger}`];
   if (label) metadata.push(`TexOwl-Label: ${label}`);
-  const args = ['commit', '--no-gpg-sign', '-m', subject, '-m', metadata.join('\n')];
+  // --no-verify: a global hook of the user's (core.hooksPath) must not block
+  // TexOwl's private history.
+  const args = ['commit', '--no-gpg-sign', '--no-verify', '-m', subject, '-m', metadata.join('\n')];
   if (!changed) args.push('--allow-empty');
   await runGit(projectId, args);
   const revision = (await runGit(projectId, ['rev-parse', 'HEAD'], { workTree: false })).trim();
@@ -226,6 +241,19 @@ export function scheduleProjectCheckpoint(projectId, options = {}) {
 export async function flushProjectCheckpoint(projectId, options = {}) {
   clearCheckpointTimers(projectId);
   return checkpointProject(projectId, options);
+}
+
+/**
+ * A checkpoint that never blocks the action it accompanies (compiling,
+ * creating or renaming files): a history problem is logged, not thrown.
+ */
+export async function tryProjectCheckpoint(projectId, options = {}) {
+  try {
+    return await flushProjectCheckpoint(projectId, options);
+  } catch (error) {
+    console.error(`[history ${options.trigger || 'checkpoint'}]`, error.message);
+    return null;
+  }
 }
 
 function parseMetadata(body) {

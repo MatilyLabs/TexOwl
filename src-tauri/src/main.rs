@@ -16,15 +16,26 @@ use std::time::{Duration, Instant};
 
 use tauri::webview::{DownloadEvent, NewWindowResponse};
 use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
-use tauri_plugin_updater::UpdaterExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_updater::{Update, UpdaterExt};
 
 /// Fixed port so the web app keeps one origin (and its saved settings)
 /// between launches. A free port is used only when this one is taken.
 const PREFERRED_PORT: u16 = 18741;
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(90);
 
+/// How long the page gets to flush pending saves before an update stops
+/// the backend.
+const UPDATE_FLUSH_WAIT: Duration = Duration::from_millis(1500);
+
 struct ServerChild(Mutex<Option<Child>>);
+
+/// Where the backend listens and logs, so it can be started again (after a
+/// failed update install) on the same origin the page was loaded from.
+struct BackendConfig {
+    port: u16,
+    log_path: PathBuf,
+}
 
 fn node_binary_name() -> &'static str {
     if cfg!(windows) {
@@ -208,6 +219,23 @@ fn start_backend(app: &AppHandle, port: u16, log_path: &Path) -> Result<Child, S
     cmd.spawn().map_err(|e| format!("The TexOwl backend could not start: {e}"))
 }
 
+/// Start the backend with the app's BackendConfig and keep its process in
+/// ServerChild. Used at startup and to bring the backend back after a
+/// failed update install.
+fn spawn_backend(app: &AppHandle) -> Result<(), String> {
+    let config = app
+        .try_state::<BackendConfig>()
+        .ok_or("the backend settings are missing")?;
+    let state = app
+        .try_state::<ServerChild>()
+        .ok_or("the backend state is missing")?;
+    // Never run two backends on one port.
+    stop_server(app);
+    let child = start_backend(app, config.port, &config.log_path)?;
+    *state.0.lock().unwrap() = Some(child);
+    Ok(())
+}
+
 fn show_startup_error(window: &WebviewWindow, message: &str, log_path: &Path) {
     let payload = serde_json::json!({ "message": message, "log": log_path.display().to_string() });
     let _ = window.eval(format!("window.texowlStartupError && window.texowlStartupError({payload})"));
@@ -301,14 +329,51 @@ fn spawn_update_check(handle: AppHandle) {
             .buttons(MessageDialogButtons::OkCancelCustom("Install".to_string(), "Later".to_string()))
             .blocking_show();
         if install {
-            // Windows cannot replace a running program, and the installer
-            // may end this process before any later cleanup runs.
-            stop_server(&handle);
-            if update.download_and_install(|_, _| {}, || {}).await.is_ok() {
-                handle.restart();
+            if let Err(message) = download_and_apply_update(&handle, update).await {
+                handle
+                    .dialog()
+                    .message(message)
+                    .title("Update failed")
+                    .kind(MessageDialogKind::Error)
+                    .show(|_| {});
             }
         }
     });
+}
+
+/// Ask the page to save pending edits now (it sets `window.texowlBeforeUpdate`,
+/// the same window-hook convention as `texowlFilesOpened`), then give it a
+/// short, fixed time to do so while the backend is still running.
+async fn let_page_flush(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.eval("window.texowlBeforeUpdate && window.texowlBeforeUpdate()");
+    }
+    let _ = tauri::async_runtime::spawn_blocking(|| std::thread::sleep(UPDATE_FLUSH_WAIT)).await;
+}
+
+/// Download `update` while the backend keeps serving the page, then let the
+/// page flush its saves, stop the backend and install. If the install fails
+/// the backend is started again, so the app is never left without one.
+/// On success this restarts TexOwl (on Windows the installer ends the
+/// process itself) and does not return.
+async fn download_and_apply_update(app: &AppHandle, update: Update) -> Result<(), String> {
+    let bytes = update
+        .download(|_, _| {}, || {})
+        .await
+        .map_err(|e| format!("The update could not be downloaded: {e}"))?;
+    let_page_flush(app).await;
+    // Windows cannot replace a running program, and its installer ends this
+    // process (std::process::exit) once it has started, before any later
+    // cleanup runs, so the backend has to stop first.
+    stop_server(app);
+    if let Err(e) = update.install(&bytes) {
+        let mut message = format!("The update could not be installed: {e}");
+        if let Err(restart) = spawn_backend(app) {
+            message.push_str(&format!("\n\nThe TexOwl backend could not be started again: {restart}"));
+        }
+        return Err(message);
+    }
+    app.restart();
 }
 
 // ---------------------------------------------------------------------------
@@ -482,15 +547,7 @@ async fn install_update(app: AppHandle) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())?
         .ok_or("TexOwl is already up to date.")?;
-    let bytes = update
-        .download(|_, _| {}, || {})
-        .await
-        .map_err(|e| format!("The update could not be downloaded: {e}"))?;
-    // Windows cannot replace a running program, and the installer may end
-    // this process before any later cleanup runs.
-    stop_server(&app);
-    update.install(bytes).map_err(|e| format!("The update could not be installed: {e}"))?;
-    app.restart();
+    download_and_apply_update(&app, update).await
 }
 
 fn updater_configured(app: &AppHandle) -> bool {
@@ -589,13 +646,11 @@ fn main() {
                 })
                 .build()?;
 
-            match start_backend(&handle, port, &log_path) {
-                Ok(child) => {
-                    app.manage(ServerChild(Mutex::new(Some(child))));
-                    wait_and_load(handle.clone(), window, port, log_path);
-                }
+            app.manage(ServerChild(Mutex::new(None)));
+            app.manage(BackendConfig { port, log_path: log_path.clone() });
+            match spawn_backend(&handle) {
+                Ok(()) => wait_and_load(handle.clone(), window, port, log_path),
                 Err(message) => {
-                    app.manage(ServerChild(Mutex::new(None)));
                     let window = window.clone();
                     let log_path = log_path.clone();
                     // Give the splash page a moment to load its script.

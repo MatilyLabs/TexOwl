@@ -24,7 +24,7 @@ let server;
 
 const jfetch = async (url, opts = {}) => {
   const resp = await fetch(url, {
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-TexOwl': '1' }, // as TexOwl's own page sends
     ...opts,
   });
   let body = null;
@@ -307,7 +307,7 @@ test('multi-file upload into a folder', async () => {
   fd.append('files', new Blob(['not-allowed']), 'evil.exe');
   fd.append('path', 'uploads');
 
-  const resp = await fetch(`${BASE}/projects/${projectId}/files/upload`, { method: 'POST', body: fd });
+  const resp = await fetch(`${BASE}/projects/${projectId}/files/upload`, { method: 'POST', headers: { 'X-TexOwl': '1' }, body: fd });
   const body = await resp.json();
   assert.equal(resp.status, 200);
   assert.deepEqual(body.saved.sort(), [
@@ -393,7 +393,7 @@ test('upload verifies signatures, rejects active formats, and refuses overwrite'
   const bad = new FormData();
   bad.append('files', new Blob(['<script>alert(1)</script>']), 'pretend.png');
   bad.append('files', new Blob(['<svg onload="alert(1)"></svg>']), 'active.svg');
-  const badResp = await fetch(`${BASE}/projects/${projectId}/files/upload`, { method: 'POST', body: bad });
+  const badResp = await fetch(`${BASE}/projects/${projectId}/files/upload`, { method: 'POST', headers: { 'X-TexOwl': '1' }, body: bad });
   const badBody = await badResp.json();
   assert.equal(badResp.status, 400);
   assert.equal(badBody.rejected.length, 2);
@@ -402,7 +402,7 @@ test('upload verifies signatures, rejects active formats, and refuses overwrite'
   const overwrite = new FormData();
   overwrite.append('files', new Blob(['replacement']), 'a.txt');
   overwrite.append('path', 'attachments');
-  const overwriteResp = await fetch(`${BASE}/projects/${projectId}/files/upload`, { method: 'POST', body: overwrite });
+  const overwriteResp = await fetch(`${BASE}/projects/${projectId}/files/upload`, { method: 'POST', headers: { 'X-TexOwl': '1' }, body: overwrite });
   const overwriteBody = await overwriteResp.json();
   assert.equal(overwriteResp.status, 400);
   assert.match(overwriteBody.message, /already exists/i);

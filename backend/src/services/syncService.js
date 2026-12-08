@@ -25,7 +25,7 @@ import fs from 'fs';
 import path from 'path';
 import { spawn } from 'child_process';
 import db from '../db/database.js';
-import { dataDir, projectPath, hasCustomLocation } from '../config/paths.js';
+import { dataDir, projectPath, hasCustomLocation, resolveInProject } from '../config/paths.js';
 import {
   checkProjectCapacity, isIgnoredBuildArtifact, validateFileBuffer, validateRelativePath,
 } from '../security/filePolicy.js';
@@ -34,6 +34,7 @@ import {
 } from './historyService.js';
 import { getOutputPdfPath } from './compiler.js';
 import { providerFor } from './cloudFolders.js';
+import { chooseMainFile } from './projectImport.js';
 
 const META_DIR = '.texowl';
 const SYNC_DELAY_MS = Math.max(500, Number(process.env.TEXOWL_SYNC_DELAY_MS) || 4000);
@@ -562,6 +563,16 @@ export function resolveChanges(projectId, paths, action) {
       const s = loadState(projectId);
       delete s.manifest[rel];
       saveState(projectId, s);
+    }
+
+    // An imported delete or rename can take the main document away.
+    if (action === 'import') {
+      const mainFile = db.prepare('SELECT main_file FROM projects WHERE id = ?').get(projectId)?.main_file;
+      const mainPath = mainFile && resolveInProject(projectId, mainFile);
+      if (mainFile && !(mainPath && fs.existsSync(mainPath))) {
+        db.prepare('UPDATE projects SET main_file = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+          .run(chooseMainFile(projectPath(projectId)), projectId);
+      }
     }
 
     if (action === 'import' && chosen.length > skipped.length) {

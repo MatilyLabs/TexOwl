@@ -40,7 +40,7 @@ export function unwrapLog(logText) {
 
 const toSlash = (p) => p.replace(/\\/g, '/');
 
-function makeRelativizer(rootDirs = []) {
+export function makeRelativizer(rootDirs = []) {
   const roots = rootDirs
     .filter(Boolean)
     .map((dir) => toSlash(dir).replace(/\/+$/, '') + '/')
@@ -75,6 +75,7 @@ export function parseLatexLog(logText, { rootDirs = [] } = {}) {
 
   // Which file TeX was reading, from the "(file ... )" nesting in the log.
   const stack = [];
+  let mainFile; // project-relative main document, once seen
   const currentFile = () => {
     for (let k = stack.length - 1; k >= 0; k -= 1) if (stack[k]) return stack[k];
     return null;
@@ -85,6 +86,8 @@ export function parseLatexLog(logText, { rootDirs = [] } = {}) {
       if (ch === '(') {
         const m = line.slice(c + 1).match(FILE_OPEN);
         if (m) {
+          // The first file opened at the top level is the main document.
+          if (mainFile === undefined && !currentFile()) mainFile = relative(m[1]);
           stack.push({ path: m[1] });
           c += m[0].length;
         } else {
@@ -97,33 +100,85 @@ export function parseLatexLog(logText, { rootDirs = [] } = {}) {
   };
   const currentProjectFile = () => relative(currentFile()?.path);
 
+  const startsError = (line) => line.startsWith('! ') || fileLineError.test(line);
+
+  // A fatal error's reason follows its context on a "*** (...)" line, e.g.
+  // "*** (job aborted, no legal \end found)". Look until the next error.
+  const fatalReason = (from) => {
+    for (let j = from; j < Math.min(from + 12, lines.length); j++) {
+      if (startsError(lines[j])) return null;
+      const m = lines[j].match(/^\*\*\* \((.+)\)\s*$/);
+      if (m) return m[1].trim();
+    }
+    return null;
+  };
+
+  const fatal = new WeakSet(); // Emergency stops kept as entries
+  const errorAt = new WeakMap(); // entry -> index of its log line
+  const pushError = (entry, i) => {
+    if (/^Emergency stop\.?$/.test(entry.message)) {
+      // "Emergency stop" right after an error that has no line (a missing
+      // \input file, say) is the same failure: TeX only prints the "l.N"
+      // context after the stop. Give that line to the real error.
+      const prev = entries[entries.length - 1];
+      if (prev && prev.type === 'error' && prev.line == null && !fatal.has(prev)
+          && i - errorAt.get(prev) <= 12) {
+        if (entry.line != null) {
+          prev.line = entry.line;
+          prev.file = entry.file ?? prev.file;
+        }
+        return;
+      }
+      const reason = fatalReason(i + 1);
+      if (reason) entry.message = `Emergency stop: ${reason}.`;
+      fatal.add(entry);
+    }
+    errorAt.set(entry, i);
+    entries.push(entry);
+  };
+
   let skipNext = 0;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
 
     const fle = line.match(fileLineError);
     if (fle) {
-      entries.push({
+      pushError({
         type: 'error',
         file: relative(fle[1]),
         line: parseInt(fle[2], 10),
         message: fle[3].trim(),
-      });
+      }, i);
       continue;
     }
 
     if (line.startsWith('! ')) {
-      // Classic error: scan ahead a few lines for "l.<num>" source context
+      // Classic error: scan ahead a few lines for "l.<num>" source context,
+      // stopping at the next error so we never take its line.
       let srcLine = null;
       for (let j = i + 1; j < Math.min(i + 8, lines.length); j++) {
+        if (startsError(lines[j])) break;
         const ctx = lines[j].match(contextLine);
         if (ctx) { srcLine = parseInt(ctx[1], 10); break; }
       }
-      entries.push({
+      pushError({
         type: 'error',
         file: currentProjectFile(),
         line: srcLine,
         message: line.substring(2).trim(),
+      }, i);
+      continue;
+    }
+
+    if (line.trim() === 'No pages of output.') {
+      // An empty document body: TeX stops without any "!" error. A draft or
+      // partial build's main file is TexOwl's generated wrapper: no link.
+      const file = mainFile && !/(^|\/)__texowl_[^/]*\.tex$/.test(mainFile) ? mainFile : null;
+      entries.push({
+        type: 'error',
+        file,
+        line: null,
+        message: 'The document produced no pages: there is nothing between \\begin{document} and \\end{document} yet.',
       });
       continue;
     }

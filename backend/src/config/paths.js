@@ -96,5 +96,30 @@ export function resolveInProject(projectId, relPath) {
   const root = customRoots.get(projectId) || path.join(projectsDir, projectId);
   const abs = path.resolve(root, relPath);
   if (abs !== root && !abs.startsWith(root + path.sep)) return null;
+  if (!staysInsideAfterLinks(root, abs)) return null;
   return abs;
+}
+
+const realPath = (p) => {
+  try { return fs.realpathSync.native(p); } catch { return null; }
+};
+
+/**
+ * A folder opened from disk may contain links (symlinks, junctions). A path
+ * that goes through one must still end up inside the project, or reading or
+ * saving it would reach files elsewhere on the computer. Checked on the
+ * deepest part of the path that exists (a new file's folder).
+ */
+function staysInsideAfterLinks(root, abs) {
+  const realRoot = realPath(root);
+  if (!realRoot) return true; // the project folder itself is missing: nothing to follow
+  let existing = abs;
+  while (existing !== root && !fs.existsSync(existing)) {
+    const parent = path.dirname(existing);
+    if (parent === existing) break;
+    existing = parent;
+  }
+  const real = realPath(existing);
+  if (!real) return true; // a dangling link: nothing can be read through it
+  return real === realRoot || real.startsWith(realRoot + path.sep);
 }

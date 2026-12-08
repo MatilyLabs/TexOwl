@@ -5,6 +5,7 @@ import http from 'http';
 import { handleAutoSave } from './websocket/autoSaveHandler.js';
 import db from './db/database.js';
 import { ensureProjectHistory } from './services/historyService.js';
+import { isLocalHostHeader } from './middleware/localAction.js';
 
 const PORT = process.env.PORT || 3001;
 // Local-first app: bind loopback only unless explicitly overridden
@@ -21,10 +22,15 @@ const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 const wss = new WebSocketServer({
   server,
   path: '/ws',
-  verifyClient: ({ origin }) => !origin || LOCAL_ORIGIN.test(origin),
+  // The Host check stops DNS rebinding (see requireLocalHost).
+  verifyClient: ({ origin, req }) => (!origin || LOCAL_ORIGIN.test(origin)) && isLocalHostHeader(req.headers.host),
 });
+// A socket error (a malformed frame, a dropped connection) closes that socket;
+// without a listener it would be thrown and stop the whole server.
+wss.on('error', (error) => console.error('[ws server]', error.message));
 
 wss.on('connection', (ws) => {
+  ws.on('error', (error) => console.error('[ws]', error.message));
   ws.on('message', (message) => {
     try {
       const data = JSON.parse(message);
@@ -35,6 +41,12 @@ wss.on('connection', (ws) => {
       console.error('WS Payload Error:', err);
     }
   });
+});
+
+// A promise that fails with nobody waiting for it is logged, not fatal: one
+// failed background task (a checkpoint, a sync) must not stop every save.
+process.on('unhandledRejection', (reason) => {
+  console.error('[unhandled rejection]', reason instanceof Error ? reason.stack : reason);
 });
 
 async function start() {

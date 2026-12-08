@@ -155,14 +155,20 @@ export function getProjectUsage(projectId) {
   let files = 0;
   let bytes = 0;
 
+  // Counts the project's own files. A folder opened from disk may also be a
+  // Git repository or hold node_modules, build files and links: none of that
+  // is project content, and counting it made every save fail once a
+  // repository grew past the file limit.
   const visit = (directory) => {
     if (!fs.existsSync(directory)) return;
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
       const absolute = path.join(directory, entry.name);
-      const stat = fs.lstatSync(absolute);
-      if (stat.isSymbolicLink()) throw new Error('Symbolic links are not allowed in project storage.');
+      let stat;
+      try { stat = fs.lstatSync(absolute); } catch { continue; }
+      if (stat.isSymbolicLink()) continue; // never followed (see resolveInProject)
       if (stat.isDirectory()) visit(absolute);
-      else if (stat.isFile()) {
+      else if (stat.isFile() && !isIgnoredBuildArtifact(entry.name)) {
         files += 1;
         bytes += stat.size;
       }

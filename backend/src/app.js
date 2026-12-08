@@ -20,6 +20,7 @@ import syncRouter from './routes/sync.js';
 import githubRouter from './routes/github.js';
 import { startSyncService } from './services/syncService.js';
 import { errorHandler } from './middleware/errorHandler.js';
+import { guardWrites, requireLocalHost } from './middleware/localAction.js';
 import { runDoctor } from './services/doctor.js';
 import { ensureTexOnPath } from './services/texToolchain.js';
 
@@ -34,6 +35,8 @@ ensureTexOnPath();
 const app = express();
 
 // Middleware
+// First of all: only requests addressed to this computer (DNS rebinding).
+app.use(requireLocalHost);
 app.use(helmet({
   contentSecurityPolicy: false,
   crossOriginEmbedderPolicy: false,
@@ -49,8 +52,15 @@ app.use(cors({
   },
 }));
 if (process.env.NODE_ENV !== 'production') app.use(morgan('dev'));
-app.use(express.json({ limit: '2mb' }));
+// Text files may be 2 MB; escaping in JSON (backslashes, newlines) makes the
+// request body larger than the file, so the body limit has room to spare.
+app.use(express.json({ limit: '3mb' }));
 app.use(express.urlencoded({ extended: true }));
+
+// Every request that changes something must come from TexOwl's own page
+// (X-TexOwl header, local Origin). Otherwise any web site could create,
+// edit or delete projects with a plain form post while TexOwl is running.
+app.use('/api', guardWrites);
 
 // Routes
 app.use('/api/projects', projectsRouter);

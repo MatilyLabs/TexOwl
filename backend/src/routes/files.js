@@ -21,8 +21,10 @@ import {
   validateTextContent,
 } from '../security/filePolicy.js';
 import { buildProjectCompletionIndex } from '../services/completionIndex.js';
-import { flushProjectCheckpoint, scheduleProjectCheckpoint } from '../services/historyService.js';
+import { flushProjectCheckpoint, scheduleProjectCheckpoint, tryProjectCheckpoint } from '../services/historyService.js';
 import { checkSaveConflict, contentVersion, recordSave } from '../services/fileVersions.js';
+import { describeWriteError, writeFileAtomic } from '../utils/atomicWrite.js';
+import { chooseMainFile } from '../services/projectImport.js';
 
 // Requires { mergeParams: true } because ':id' is mounted in the parent app router
 const router = express.Router({ mergeParams: true });
@@ -48,10 +50,14 @@ router.get('/', (req, res) => {
     const result = [];
     
     for (const item of items) {
-      if (item === '.DS_Store' || item === '.git') continue;
+      if (item === '.DS_Store' || item === '.git' || item.endsWith('.texowl-tmp')) continue;
       
       const fullPath = path.join(dir, item);
-      const stat = fs.statSync(fullPath);
+      // lstat: a link (or a dangling one, such as an editor's lock file) is
+      // skipped, never followed out of the project or allowed to fail the tree.
+      let stat;
+      try { stat = fs.lstatSync(fullPath); } catch { continue; }
+      if (stat.isSymbolicLink()) continue;
       const relativePath = path.relative(projectRoot, fullPath).replace(/\\/g, '/'); // Normalize for Windows safety
       
       if (stat.isDirectory()) {
@@ -126,7 +132,7 @@ router.post('/', async (req, res) => {
       fs.writeFileSync(absolutePath, '');
     }
 
-    await flushProjectCheckpoint(projectId, {
+    await tryProjectCheckpoint(projectId, {
       trigger: isFolder ? 'folder-created' : 'file-created',
       message: `Create ${validation.path}`,
     });
@@ -152,9 +158,21 @@ router.get('/:path(*)', (req, res) => {
     return res.status(400).json({ error: true, message: 'Invalid path' });
   }
 
-  if (!fs.existsSync(absolutePath)) {
+  let stat;
+  try { stat = fs.statSync(absolutePath); } catch {
     return res.status(404).json({ error: true, message: 'File not found on disk' });
   }
+  if (!stat.isFile()) {
+    return res.status(400).json({ error: true, message: 'This is a folder, not a file.' });
+  }
+
+  // A read error mid-stream (file deleted or locked) must end this response,
+  // never crash the server.
+  const stream = () => fs.createReadStream(absolutePath).on('error', (error) => {
+    console.error('[file read]', error.message);
+    if (!res.headersSent) res.status(500).json({ error: true, message: 'Failed to read file' });
+    else res.destroy();
+  });
 
   try {
     const ext = path.extname(filePath).toLowerCase();
@@ -164,13 +182,13 @@ router.get('/:path(*)', (req, res) => {
     if (req.query.download) {
       res.setHeader('Content-Disposition', `attachment; filename="${safeHeaderFilename(filePath)}"`);
       res.setHeader('Content-Type', mimeType || 'application/octet-stream');
-      return fs.createReadStream(absolutePath).pipe(res);
+      return stream().pipe(res);
     }
 
     if (mimeType && BINARY_EXTENSIONS.has(ext)) {
       res.setHeader('Content-Type', mimeType);
       res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'");
-      fs.createReadStream(absolutePath).pipe(res);
+      stream().pipe(res);
     } else if (TEXT_EXTENSIONS.has(ext)) {
       const content = fs.readFileSync(absolutePath, 'utf-8');
       res.json({ data: content, version: contentVersion(content) });
@@ -178,7 +196,7 @@ router.get('/:path(*)', (req, res) => {
       // Legacy or unknown types are never interpreted by the API origin.
       res.setHeader('Content-Disposition', `attachment; filename="${safeHeaderFilename(filePath)}"`);
       res.setHeader('Content-Type', 'application/octet-stream');
-      fs.createReadStream(absolutePath).pipe(res);
+      stream().pipe(res);
     }
   } catch (error) {
     console.error(error);
@@ -217,6 +235,9 @@ router.put('/:path(*)', async (req, res) => {
       }
     }
     const exists = fs.existsSync(absolutePath);
+    if (exists && !fs.statSync(absolutePath).isFile()) {
+      return res.status(400).json({ error: true, message: 'A folder has this name, so the file cannot be saved.' });
+    }
     const oldSize = exists ? fs.statSync(absolutePath).size : 0;
     const contentBytes = Buffer.byteLength(content, 'utf8');
     const capacityError = checkProjectCapacity(projectId, {
@@ -231,7 +252,7 @@ router.put('/:path(*)', async (req, res) => {
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     }
 
-    fs.writeFileSync(absolutePath, content, 'utf8');
+    writeFileAtomic(absolutePath, content);
     const version = recordSave(absolutePath, { clientId, content });
     scheduleProjectCheckpoint(projectId, { trigger: 'autosave', message: `Edit ${validation.path}` });
 
@@ -244,7 +265,7 @@ router.put('/:path(*)', async (req, res) => {
     res.json({ success: true, version });
   } catch (error) {
     console.error(error);
-    res.status(500).json({ error: true, message: 'Failed to save file' });
+    res.status(500).json({ error: true, message: describeWriteError(error) });
   }
 });
 
@@ -279,17 +300,40 @@ router.patch('/:path(*)/move', async (req, res) => {
 
     const newAbsPath = resolveInProject(projectId, validation.path);
     if (!newAbsPath) return res.status(400).json({ error: true, message: 'Invalid path' });
-    if (fs.existsSync(newAbsPath)) {
+    // A case-only rename (Chapter1.tex -> chapter1.tex): on Windows and macOS
+    // both names are the same file, which therefore "already exists".
+    const caseOnly = newAbsPath !== oldAbsPath && newAbsPath.toLowerCase() === oldAbsPath.toLowerCase();
+    const sameFile = () => {
+      try { return fs.realpathSync.native(oldAbsPath) === fs.realpathSync.native(newAbsPath); } catch { return false; }
+    };
+    const destinationTaken = () => fs.existsSync(newAbsPath) && !(caseOnly && sameFile());
+    if (destinationTaken()) {
       return res.status(409).json({ error: true, message: 'Destination already exists' });
     }
-    await flushProjectCheckpoint(projectId, {
+    await tryProjectCheckpoint(projectId, {
       trigger: 'pre-rename',
       message: `Checkpoint before renaming ${oldRelPath}`,
     });
+    // Checked again after the wait: another window may have used the name in
+    // the meantime. From here to the rename nothing yields, so no other
+    // request can slip in and be overwritten.
+    if (!fs.existsSync(oldAbsPath)) {
+      return res.status(404).json({ error: true, message: 'File not found' });
+    }
+    if (destinationTaken()) {
+      return res.status(409).json({ error: true, message: 'Destination already exists' });
+    }
     const newDir = path.dirname(newAbsPath);
     if (!fs.existsSync(newDir)) fs.mkdirSync(newDir, { recursive: true });
 
-    fs.renameSync(oldAbsPath, newAbsPath);
+    if (caseOnly) {
+      // Through a temporary name, so the file system records the new case.
+      const temporary = `${oldAbsPath}.texowl-rename-${process.pid}`;
+      fs.renameSync(oldAbsPath, temporary);
+      fs.renameSync(temporary, newAbsPath);
+    } else {
+      fs.renameSync(oldAbsPath, newAbsPath);
+    }
 
     // Update DB paths (for a folder, rewrite every child row's prefix)
     try {
@@ -318,7 +362,7 @@ router.patch('/:path(*)/move', async (req, res) => {
       }
     }
 
-    await flushProjectCheckpoint(projectId, {
+    await tryProjectCheckpoint(projectId, {
       trigger: 'renamed',
       message: `Rename ${oldRelPath} to ${validation.path}`,
     });
@@ -457,15 +501,12 @@ router.post('/upload', (req, res) => {
     });
     if (capacityError) return finish(413, { error: true, message: capacityError, rejected, ignored });
 
-    try {
-      await flushProjectCheckpoint(projectId, {
-        trigger: 'pre-upload',
-        message: 'Checkpoint before uploading files',
-      });
-    } catch (error) {
-      console.error('[history pre-upload]', error);
-      return finish(500, { error: true, message: 'Upload stopped because project history could not be secured.' });
-    }
+    // Uploads never replace a file (COPYFILE_EXCL below), so a history
+    // problem need not stop them.
+    await tryProjectCheckpoint(projectId, {
+      trigger: 'pre-upload',
+      message: 'Checkpoint before uploading files',
+    });
 
     const saved = [];
     for (const candidate of candidates) {
@@ -488,21 +529,10 @@ router.post('/upload', (req, res) => {
     if (saved.length === 0) {
       return finish(400, { error: true, message: 'Nothing uploaded.', rejected, ignored });
     }
-    try {
-      await flushProjectCheckpoint(projectId, {
-        trigger: 'uploaded',
-        message: `Upload ${saved.length} file${saved.length === 1 ? '' : 's'}`,
-      });
-    } catch (error) {
-      console.error('[history upload]', error);
-      return finish(500, {
-        error: true,
-        message: 'Files were stored, but their history checkpoint failed. Please open History before continuing.',
-        saved,
-        rejected,
-        ignored,
-      });
-    }
+    await tryProjectCheckpoint(projectId, {
+      trigger: 'uploaded',
+      message: `Upload ${saved.length} file${saved.length === 1 ? '' : 's'}`,
+    });
     return finish(200, { success: true, saved, rejected, ignored });
   });
 });
@@ -522,10 +552,20 @@ router.delete('/:path(*)', async (req, res) => {
       return res.status(404).json({ error: true, message: 'File not found' });
     }
 
-    await flushProjectCheckpoint(projectId, {
-      trigger: 'pre-delete',
-      message: `Checkpoint before deleting ${filePath}`,
-    });
+    // Deleting is the one action that needs its safety checkpoint: without it
+    // the file could not be restored, so a history failure stops the delete.
+    try {
+      await flushProjectCheckpoint(projectId, {
+        trigger: 'pre-delete',
+        message: `Checkpoint before deleting ${filePath}`,
+      });
+    } catch (error) {
+      console.error('[history pre-delete]', error.message);
+      return res.status(503).json({
+        error: true,
+        message: `Nothing was deleted: TexOwl could not save the safety copy in Project history first (${error.message.split('\n')[0]}).`,
+      });
+    }
 
     const isDir = fs.statSync(absolutePath).isDirectory();
     fs.rmSync(absolutePath, { recursive: isDir, force: true });
@@ -540,11 +580,22 @@ router.delete('/:path(*)', async (req, res) => {
       }
     } catch (dbErr) { console.error(dbErr); }
 
-    await flushProjectCheckpoint(projectId, {
+    // The main document was deleted (or the folder holding it): choose the
+    // most likely remaining one, as an import does, so compiling still works.
+    const mainFile = db.prepare('SELECT main_file FROM projects WHERE id = ?').get(projectId)?.main_file;
+    let newMainFile;
+    if (mainFile && (mainFile === filePath || (isDir && mainFile.startsWith(`${filePath}/`)))) {
+      newMainFile = chooseMainFile(projectPath(projectId));
+      db.prepare('UPDATE projects SET main_file = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
+        .run(newMainFile, projectId);
+    }
+
+    await tryProjectCheckpoint(projectId, {
       trigger: 'deleted',
       message: `Delete ${filePath}`,
     });
 
+    if (newMainFile !== undefined) return res.json({ success: true, mainFile: newMainFile });
     res.status(204).end();
   } catch (err) {
     console.error(err);
