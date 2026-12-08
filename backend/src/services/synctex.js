@@ -4,6 +4,7 @@ import fs from 'fs';
 import zlib from 'zlib';
 import { promisify } from 'util';
 import { projectPath, buildPath, resolveInProject } from '../config/paths.js';
+import { logger } from '../utils/logger.js';
 
 const execFileP = promisify(execFile);
 
@@ -46,17 +47,29 @@ const turnedOrigins = new Map(); // synctex file -> { stamp, pages: Map(page -> 
 
 /**
  * For every page with turned contents: the point they are turned around, in
- * PDF points from the top left of the page as TeX made it.
+ * PDF points from the top left of the page as TeX made it, which is how the
+ * synctex tool gives and takes positions.
  *
  * The turned box is recognised by where TeX thinks it is: a large box that
- * starts at (or beyond) the right edge of the box holding it.
+ * starts at (or beyond) the right edge of the box holding it. It is turned
+ * around its left end on the baseline of the line it stands in.
  */
 export function findTurnedOrigins(synctexText) {
+  // The header ends where the records start. It names every file TeX read,
+  // so it can be long.
+  const contentAt = synctexText.indexOf('\nContent:');
+  const preamble = synctexText.slice(0, contentAt === -1 ? 20000 : contentAt);
   const header = (name, fallback) => {
-    const match = new RegExp(`^${name}:(-?\\d+)`, 'm').exec(synctexText.slice(0, 20000));
+    const match = new RegExp(`^${name}:(-?\\d+)`, 'm').exec(preamble);
     return match ? Number(match[1]) : fallback;
   };
-  const scale = (header('Unit', 1) * header('Magnification', 1000)) / 1000 / SP_PER_POINT;
+  const unit = header('Unit', 1) / SP_PER_POINT;
+  const scale = (unit * header('Magnification', 1000)) / 1000;
+  // XeTeX, run the way latexmk runs it (writing .xdv), counts positions from
+  // one inch inside the paper and names that inch here; otherwise this is 0.
+  // The synctex tool adds it to every position (not magnified), so the same
+  // goes for the origin.
+  const offset = { h: header('X Offset', 0) * unit, v: header('Y Offset', 0) * unit };
   const pages = new Map();
   let page = 0;
   let stack = [];
@@ -76,13 +89,19 @@ export function findTurnedOrigins(synctexText) {
         const box = match
           ? { h: match[1] * scale, v: match[2] * scale, width: match[3] * scale, height: match[4] * scale }
           : { h: 0, v: 0, width: 0, height: 0 };
+        box.line = kind === '('; // a horizontal box: a line with a baseline
         let holder = null;
         for (let index = stack.length - 1; index >= 0 && !holder; index -= 1) {
           if (stack[index].width > 0) holder = stack[index];
         }
         if (holder && box.width > MIN_TURNED_SIZE && box.height > MIN_TURNED_SIZE
           && box.h >= holder.h + holder.width - 1) {
-          pages.set(page, { h: box.h, v: box.v });
+          // The baseline is read from a line: the box itself, or the line it
+          // stands in. A vertical box's own v is not the same in every
+          // engine (pdfTeX and XeTeX record its baseline, LuaTeX its top).
+          const inside = stack[stack.length - 1];
+          const line = !box.line && inside && inside.line ? inside : box;
+          pages.set(page, { h: box.h + offset.h, v: line.v + offset.v });
         }
         stack.push(box);
       } else if (kind === ']' || kind === ')') {
@@ -149,10 +168,21 @@ export function toShownPoint(shown, origin, x, y) {
 }
 
 async function runSynctex(args, cwd) {
-  const { stdout } = await execFileP('synctex', args, {
-    cwd, timeout: 15000, windowsHide: true,
-  });
-  return stdout;
+  try {
+    const { stdout } = await execFileP('synctex', args, {
+      cwd, timeout: 15000, windowsHide: true,
+    });
+    return stdout;
+  } catch (cause) {
+    // The failure's own text is the command line with this computer's
+    // folders: it goes to the log, never into a reply.
+    logger.warn(`synctex ${args[0]} failed: ${cause.message.split('\n')[0]}`);
+    const err = new Error(cause.code === 'ENOENT'
+      ? 'SyncTeX was not found. It comes with the TeX distribution.'
+      : 'SyncTeX could not look that up.');
+    err.status = 500;
+    throw err;
+  }
 }
 
 /**
@@ -231,11 +261,15 @@ export async function syncView(projectId, mainFile, file, line, column = 1, show
     h: num('h'), v: num('v'),
     width: num('W'), height: num('H'),
   };
-  // SyncTeX sometimes names a box that does not hold the place it found (an
-  // empty box around turned contents, for one). The place itself is right
-  // and lies on the baseline: mark one text line there, at the viewer's
-  // default width.
-  const holds = found.width > 0
+  const origin = shown ? turnedOriginOf(path.join(outDir, `${baseOf(mainFile)}.synctex.gz`), page) : null;
+  // SyncTeX sometimes names a box that does not hold the place it found, or
+  // the box around all turned contents instead of a line in it (empty with
+  // pdfTeX and LuaTeX, as large as the contents with XeTeX). The place
+  // itself is right and lies on the baseline: mark one text line there, at
+  // the viewer's default width.
+  const allTurned = origin && found.height > MIN_TURNED_SIZE
+    && Math.abs(found.h - origin.h) < 1 && Math.abs(found.v - origin.v) < 1;
+  const holds = !allTurned && found.width > 0
     && found.x >= found.h - 1 && found.x <= found.h + found.width + 1
     && found.y >= found.v - found.height - 2 && found.y <= found.v + 2;
   if (!holds && Number.isFinite(found.x) && Number.isFinite(found.y)) {
@@ -246,7 +280,6 @@ export async function syncView(projectId, mainFile, file, line, column = 1, show
   }
   if (!shown) return found;
 
-  const origin = turnedOriginOf(path.join(outDir, `${baseOf(mainFile)}.synctex.gz`), page);
   const point = toShownPoint(shown, origin, found.x, found.y);
   // The box: its corner above the start of the baseline and the one at the
   // end of the baseline, as shown.

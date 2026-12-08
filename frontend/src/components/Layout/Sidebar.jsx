@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import FileIcon from '../Common/FileIcon.jsx';
 import { parseOutline } from './outline.js';
+import { renameTarget } from './renameTarget.js';
 
 const ALLOWED_EXTS = [
   '.tex', '.bib', '.txt', '.md', '.sty', '.cls', '.bst', '.bbl',
@@ -384,13 +385,7 @@ export default function Sidebar({
         ? 'Enter a name only, without slashes or “..”.'
         : null,
     });
-    // The extension is added to what was typed, unless it was typed too
-    // ("refs.bib" must not become "refs.bib.bib").
-    const typedExtension = Boolean(fixedExtension) && Boolean(enteredName)
-      && enteredName.length > fixedExtension.length
-      && enteredName.toLowerCase().endsWith(fixedExtension.toLowerCase());
-    const baseName = typedExtension ? enteredName.slice(0, -fixedExtension.length) : enteredName;
-    const newName = enteredName ? `${baseName}${fixedExtension}` : '';
+    const newName = renameTarget(enteredName, fixedExtension);
     if (!newName || newName === node.name) return;
     const dir = node.path.includes('/') ? node.path.slice(0, node.path.lastIndexOf('/')) : '';
     const newPath = dir ? `${dir}/${newName}` : newName;

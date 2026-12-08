@@ -19,6 +19,8 @@ export const uploadQuarantineDir = path.join(dataDir, 'upload-quarantine');
 export const repositoriesDir = path.join(dataDir, 'repositories');
 export const objectStoreDir = path.join(dataDir, 'object-store');
 export const historyTempDir = path.join(dataDir, 'history-temp');
+// Made on the first push of a project to GitHub, not at start-up.
+export const githubDir = path.join(dataDir, 'github');
 
 for (const dir of [
   dataDir,
@@ -87,17 +89,66 @@ export const repositoryPath = (projectId) => {
 };
 
 /**
+ * The small repository a push to GitHub is made in: it holds what was
+ * fetched from GitHub and the pushed commits, and borrows the file contents
+ * from the history repository. Deleting it loses nothing.
+ */
+export const publishRepositoryPath = (projectId) => {
+  assertSafeId(projectId);
+  return path.join(githubDir, `${projectId}.git`);
+};
+
+/**
  * Resolve a relative file path inside a project, guarding against traversal.
  * Returns the absolute path, or null if the id or path escapes the project dir.
  */
 export function resolveInProject(projectId, relPath) {
   if (!isSafeProjectId(projectId)) return null;
   if (typeof relPath !== 'string') return null;
+  if (!namesProjectContent(relPath)) return null;
   const root = customRoots.get(projectId) || path.join(projectsDir, projectId);
   const abs = path.resolve(root, relPath);
   if (abs !== root && !abs.startsWith(root + path.sep)) return null;
   if (!staysInsideAfterLinks(root, abs)) return null;
   return abs;
+}
+
+const isGitData = (name) => name.toLowerCase() === '.git';
+// Windows reads these as something else than the name they look like:
+// "x:stream" is another stream of file x, a backslash separates folders, and
+// a dot or space at the end of a name is dropped (".git." is ".git").
+const WINDOWS_REWRITES = process.platform === 'win32' ? /[:\\]|[. ]$/ : null;
+
+/**
+ * Every route reaches the disk through resolveInProject, so what no request
+ * may name is refused here, once: a path that steps out of or back through
+ * folders, a name Windows would turn into another one, and Git data. A
+ * project kept in the user's own folder may be a Git repository of theirs,
+ * or hold one: its .git is never TexOwl's to read, change, move or delete.
+ */
+function namesProjectContent(relPath) {
+  if (relPath === '') return true; // the project folder itself
+  return relPath.split('/').every((name) => name !== ''
+    && name !== '.' && name !== '..'
+    && !name.includes('\0')
+    && !isGitData(name)
+    && !(WINDOWS_REWRITES && WINDOWS_REWRITES.test(name)));
+}
+
+/**
+ * True when a file stands where a folder of this path would have to be
+ * ("main.tex/new.tex"): nothing can be created, saved or moved there.
+ */
+export function blockedByFile(projectId, absolutePath) {
+  const root = customRoots.get(projectId) || path.join(projectsDir, projectId);
+  let folder = path.dirname(absolutePath);
+  while (folder.length > root.length) {
+    try {
+      if (!fs.statSync(folder).isDirectory()) return true;
+    } catch { /* not there yet: it would be created */ }
+    folder = path.dirname(folder);
+  }
+  return false;
 }
 
 const realPath = (p) => {
@@ -121,5 +172,7 @@ function staysInsideAfterLinks(root, abs) {
   }
   const real = realPath(existing);
   if (!real) return true; // a dangling link: nothing can be read through it
-  return real === realRoot || real.startsWith(realRoot + path.sep);
+  if (real !== realRoot && !real.startsWith(realRoot + path.sep)) return false;
+  // The name as the disk has it: on Windows "GIT~1" is another name of ".git".
+  return !path.relative(realRoot, real).split(path.sep).some(isGitData);
 }

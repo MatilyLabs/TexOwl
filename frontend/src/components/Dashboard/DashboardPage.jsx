@@ -194,12 +194,12 @@ export default function DashboardPage() {
     icon: Github,
     tone: 'good',
     status: `@${github.user?.login}`,
-    detail: `Connected. ${fromGithub} project${fromGithub === 1 ? '' : 's'} imported from GitHub.${github.persistent ? '' : ' Sign-in lasts until TexOwl restarts.'}`,
+    detail: `Connected. ${fromGithub} project${fromGithub === 1 ? '' : 's'} imported from GitHub. To push a project, open it and choose Project, Push to GitHub.${github.persistent ? '' : ' Sign-in lasts until TexOwl restarts.'}`,
     action: { label: 'Import', onClick: () => openCreate('github') },
     secondary: { label: 'Disconnect', onClick: disconnect },
   } : github?.configured ? {
     icon: Github, tone: 'muted', status: 'Not connected',
-    detail: 'Connect your account to import private repositories with one click.',
+    detail: 'Connect your account to import private repositories with one click and to push projects to GitHub.',
     action: { label: 'Connect GitHub', onClick: () => setConnectOpen(true) },
   } : {
     icon: Github, tone: 'muted', status: 'Import from GitHub',

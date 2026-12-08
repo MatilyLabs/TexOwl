@@ -204,6 +204,75 @@ test('the Stop button ends a compile that would loop forever', async () => {
   assert.equal(next.body.data.success, true, next.text);
 });
 
+test('a compile after Stop works as before in a project with a bibliography', async () => {
+  const project = await newProject('Stopped bibliography');
+  const buildDir = path.join(DATA, 'builds', project.id);
+  const good = (await call(`/projects/${project.id}/files/main.tex`)).body.data;
+  assert.match(good, /\\bibliography\{/, 'the article template has a bibliography');
+  const first = await call('/compile', { method: 'POST', body: { projectId: project.id } });
+  assert.equal(first.body.data.success, true, first.text);
+  const firstPdf = fs.readFileSync(path.join(buildDir, 'main.pdf'));
+  const firstAux = fs.readFileSync(path.join(buildDir, 'main.aux'), 'utf8');
+  assert.ok(firstPdf.length > 0);
+
+  await call(`/projects/${project.id}/files/main.tex`, {
+    method: 'PUT', body: { content: good.replace('\\end{document}', '\\def\\x{\\x}\\x\n\\end{document}') },
+  });
+  const compiling = call('/compile', { method: 'POST', body: { projectId: project.id } });
+  await new Promise((r) => setTimeout(r, 2500));
+  assert.equal((await call(`/compile/${project.id}/stop`, { method: 'POST' })).status, 200);
+  const stopped = await compiling;
+  assert.equal(stopped.body.data.cancelled, true, stopped.text);
+
+  // The killed engine left main.aux and main.pdf empty; the build folder is
+  // put back as it was, so the preview keeps the last finished PDF.
+  assert.ok(fs.readFileSync(path.join(buildDir, 'main.pdf')).equals(firstPdf), 'the last finished PDF is back');
+  assert.equal(fs.readFileSync(path.join(buildDir, 'main.aux'), 'utf8'), firstAux);
+  assert.deepEqual(fs.readdirSync(buildDir).filter((name) => name.startsWith('.texowl')), [], 'no copy is left behind');
+
+  await call(`/projects/${project.id}/files/main.tex`, { method: 'PUT', body: { content: good.replace('Present', 'Show') } });
+  const next = await call('/compile', { method: 'POST', body: { projectId: project.id } });
+  assert.equal(next.body.data.success, true, next.text);
+  assert.deepEqual(next.body.data.parsedLog.filter((entry) => entry.type === 'error'), []);
+  assert.ok(fs.statSync(path.join(buildDir, 'main.pdf')).size > 0);
+  const served = await fetch(`${BASE}/projects/${project.id}/pdf?file=main.tex`, { headers: LOCAL });
+  assert.equal(served.status, 200);
+  assert.equal(Buffer.from(await served.arrayBuffer()).subarray(0, 5).toString('latin1'), '%PDF-');
+});
+
+test('a build folder left damaged by an earlier stopped compile repairs itself', async () => {
+  const project = await newProject('Damaged build');
+  const buildDir = path.join(DATA, 'builds', project.id);
+  const first = await call('/compile', { method: 'POST', body: { projectId: project.id } });
+  assert.equal(first.body.data.success, true, first.text);
+
+  // What a killed engine leaves behind: the files it had open are empty.
+  for (const name of ['main.aux', 'main.out', 'main.pdf']) fs.writeFileSync(path.join(buildDir, name), '');
+  const next = await call('/compile', { method: 'POST', body: { projectId: project.id } });
+  assert.equal(next.body.data.success, true, next.text);
+  assert.ok(fs.statSync(path.join(buildDir, 'main.pdf')).size > 0);
+  assert.ok(fs.statSync(path.join(buildDir, 'main.aux')).size > 0);
+});
+
+test('every draft compile typesets the text as it is now, also when BibTeX has nothing to do', async () => {
+  // The article template has a bibliography and no citation: BibTeX reports
+  // an error, after which the draft tool on Windows used to stop before
+  // typesetting and the previous draft was shown as the new one.
+  const project = await newProject('Draft twice');
+  const file = path.join(projectDir(project.id), 'main.tex');
+  for (const marker of ['DRAFT-ONE', 'DRAFT-TWO', 'DRAFT-THREE']) {
+    if (marker === 'DRAFT-THREE') {
+      const full = await call('/compile', { method: 'POST', body: { projectId: project.id } });
+      assert.equal(full.body.data.success, true, full.text);
+    }
+    const source = fs.readFileSync(file, 'utf8');
+    fs.writeFileSync(file, source.replace('\\end{document}', `\\typeout{${marker}}\n\\end{document}`));
+    const draft = await call('/compile', { method: 'POST', body: { projectId: project.id, draft: true } });
+    assert.equal(draft.body.data.success, true, draft.text);
+    assert.ok(draft.body.data.log.includes(marker), `the draft log is from this run (${marker})`);
+  }
+});
+
 test('history never reads or writes through a link to a folder outside the project', async () => {
   const project = await newProject('Linked folder');
   const outside = path.join(DATA, 'outside-folder');

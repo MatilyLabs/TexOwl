@@ -1,5 +1,22 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { visibleLogEntries } from './logEntries.js';
+
+// The log's height is the user's to choose, like the width of the editor and
+// the PDF: drag its top edge, or use the arrow keys on it. Kept across
+// sessions; double-click goes back to the default.
+const HEIGHT_KEY = 'texowl-log-height';
+const DEFAULT_HEIGHT = 128;
+const MIN_HEIGHT = 64;
+const KEY_STEP = 24;
+const PDF_KEPT_VISIBLE = 120; // the preview above never shrinks below this
+
+function storedHeight() {
+  try {
+    const saved = Number.parseInt(localStorage.getItem(HEIGHT_KEY), 10);
+    if (saved >= MIN_HEIGHT) return saved;
+  } catch { /* private mode etc. */ }
+  return DEFAULT_HEIGHT;
+}
 
 // One line of the compile log. Entries with a project file and a line are
 // buttons that open the file at that line.
@@ -41,10 +58,82 @@ export default function CompilationLog({ logs, onJump }) {
     [logs, showAll],
   );
 
+  const [height, setHeight] = useState(storedHeight);
+  const [dragging, setDragging] = useState(false);
+  const panelRef = useRef(null);
+
+  // The tallest the log may be inside its pane right now.
+  const tallest = () => {
+    const pane = panelRef.current?.parentElement?.getBoundingClientRect();
+    return pane ? Math.max(MIN_HEIGHT, pane.height - PDF_KEPT_VISIBLE) : DEFAULT_HEIGHT;
+  };
+  const clamp = (value) => Math.round(Math.min(tallest(), Math.max(MIN_HEIGHT, value)));
+
+  useEffect(() => {
+    if (!dragging) return undefined;
+    const onMove = (event) => {
+      const pane = panelRef.current?.parentElement?.getBoundingClientRect();
+      if (!pane) return;
+      const y = event.touches ? event.touches[0].clientY : event.clientY;
+      setHeight(clamp(pane.bottom - y)); // the log sits at the bottom of its pane
+    };
+    const onUp = () => setDragging(false);
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    window.addEventListener('touchmove', onMove);
+    window.addEventListener('touchend', onUp);
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'row-resize';
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('touchmove', onMove);
+      window.removeEventListener('touchend', onUp);
+      document.body.style.userSelect = '';
+      document.body.style.cursor = '';
+    };
+  }, [dragging]);
+
+  // Remembered once the drag ends (and after each key press).
+  useEffect(() => {
+    if (dragging) return;
+    try { localStorage.setItem(HEIGHT_KEY, String(height)); } catch { /* ignore */ }
+  }, [dragging, height]);
+
   if (!logs || logs.length === 0) return null;
 
+  const onHandleKey = (event) => {
+    if (event.key === 'ArrowUp') setHeight((current) => clamp(current + KEY_STEP));
+    else if (event.key === 'ArrowDown') setHeight((current) => clamp(current - KEY_STEP));
+    else if (event.key === 'Home') setHeight(DEFAULT_HEIGHT);
+    else return;
+    event.preventDefault();
+  };
+
   return (
-    <div className="h-32 border-t border-line bg-panel overflow-y-auto font-mono text-xs px-4 py-2 flex-shrink-0">
+    <div
+      ref={panelRef}
+      style={{ height, maxHeight: `calc(100% - ${PDF_KEPT_VISIBLE}px)`, minHeight: MIN_HEIGHT }}
+      className="flex flex-col flex-shrink-0 bg-panel"
+    >
+      {/* While dragging, an overlay keeps the mouse on this document: the
+          PDF above would otherwise take the events and leave the edge stuck. */}
+      {dragging && <div className="fixed inset-0 z-50" style={{ cursor: 'row-resize' }} />}
+      <div
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="Resize the compilation log"
+        aria-valuenow={height}
+        aria-valuemin={MIN_HEIGHT}
+        tabIndex={0}
+        className={`split-handle split-handle-row ${dragging ? 'dragging' : ''}`}
+        onMouseDown={(event) => { event.preventDefault(); setDragging(true); }}
+        onTouchStart={() => setDragging(true)}
+        onDoubleClick={() => setHeight(DEFAULT_HEIGHT)}
+        onKeyDown={onHandleKey}
+        title="Drag to resize · double-click to reset"
+      />
+      <div className="flex-1 min-h-0 overflow-y-auto font-mono text-xs px-4 py-2">
       <h4 className="font-semibold text-ink mb-2 sticky top-0 bg-panel pb-1 border-b border-line">
         Compilation Log
       </h4>
@@ -65,6 +154,7 @@ export default function CompilationLog({ logs, onJump }) {
           </li>
         )}
       </ul>
+      </div>
     </div>
   );
 }

@@ -74,3 +74,57 @@ test('mandatory Git history creates, compares, names, restores, and backs up rev
   assert.equal(revisions[0].trigger, 'project-restored');
   assert.ok(revisions.some((revision) => revision.trigger === 'pre-restore'));
 });
+
+test('restoring a version that held a folder as a repository link keeps the folder\'s files', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { repositoryPath } = await import('../src/config/paths.js');
+  const id = 'history-link-project';
+  const dir = path.join(testDir, 'projects', id);
+  fs.mkdirSync(path.join(dir, 'figs'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'main.tex'), 'Old\n');
+  fs.writeFileSync(path.join(dir, 'figs', 'a.tex'), 'Figure\n');
+  await history.ensureProjectHistory(id);
+
+  // A version as older TexOwl made it: "figs", a Git repository of its own,
+  // recorded as one link to a commit instead of its files.
+  const scratch = {
+    ...process.env,
+    GIT_INDEX_FILE: path.join(testDir, 'old-index'),
+    GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.com',
+  };
+  const git = (...args) => execFileSync('git', [`--git-dir=${repositoryPath(id)}`, `--work-tree=${dir}`, ...args], { encoding: 'utf8', env: scratch }).trim();
+  git('read-tree', 'HEAD');
+  git('update-index', '--force-remove', '--', 'figs/a.tex');
+  git('update-index', '--add', '--cacheinfo', `160000,${'1'.repeat(40)},figs`);
+  const old = git('commit-tree', git('write-tree'), '-p', 'HEAD', '-m', 'Old version');
+  git('update-ref', 'refs/heads/main', old);
+
+  // Since then the files are recorded one by one, and the text has changed.
+  fs.writeFileSync(path.join(dir, 'main.tex'), 'New\n');
+  const later = await history.checkpointProject(id, { trigger: 'manual', message: 'After the upgrade' });
+  const recorded = (await history.getProjectRevision(id, later)).changedFiles.map((file) => file.path);
+  assert.ok(recorded.includes('figs/a.tex'), JSON.stringify(recorded));
+
+  await history.restoreProjectRevision(id, old);
+  assert.equal(fs.readFileSync(path.join(dir, 'main.tex'), 'utf8'), 'Old\n');
+  assert.equal(fs.readFileSync(path.join(dir, 'figs', 'a.tex'), 'utf8'), 'Figure\n', 'the folder\'s files stay');
+  const after = await history.listProjectHistory(id);
+  const restore = await history.getProjectRevision(id, after[0].id);
+  assert.deepEqual(restore.changedFiles.map((file) => file.path), ['main.tex']);
+  await history.removeProjectHistory(id);
+});
+
+test('a version of a file that is not UTF-8 text is not shown as text', async () => {
+  const id = 'history-bytes-project';
+  const dir = path.join(testDir, 'projects', id);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'main.tex'), Buffer.from([0x43, 0x61, 0x66, 0xe9, 0x0a])); // "Café" in Latin-1
+  await history.ensureProjectHistory(id);
+  const [first] = await history.listProjectHistory(id);
+  await assert.rejects(
+    history.getRevisionFile(id, first.id, 'main.tex'),
+    (error) => error.status === 415 && error.code === 'NOT_UTF8',
+  );
+  await history.removeProjectHistory(id);
+});

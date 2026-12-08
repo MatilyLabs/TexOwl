@@ -117,14 +117,13 @@ export function createSaveTracker({
     try { callback(payload); } catch (error) { console.error('[saves]', error); }
   };
 
-  // Storage mirrors the edits that are known to be at risk: failed ones,
-  // ones waiting for the user's decision, and everything at the moment the
-  // page leaves. Other windows' entries are never touched.
+  // Storage mirrors the edits that are known to be at risk: failed and
+  // refused ones, ones waiting for the user's decision, and everything at
+  // the moment the page leaves. Other windows' entries are never touched.
   const persist = () => {
     if (!storage || dead) return;
     const keep = new Map();
     for (const [path, entry] of entries) {
-      if (entry.state === STATE.REFUSED) continue;
       if (entry.kept || entry.problem || entry.state === STATE.FAILED || entry.state === STATE.CONFLICT) {
         keep.set(path, { content: entry.content, baseVersion: versions.get(path) ?? null });
       }
@@ -181,14 +180,19 @@ export function createSaveTracker({
   // gone). "Keep my version" then replaces that file and no other: when it
   // changes again before the write, the server refuses and the user is
   // asked about the new change.
-  const askAboutConflict = (path, entry, reason, version) => {
+  //
+  // Reason 'refused': text kept by an earlier window that can never be
+  // written to this file (`message` says why). It is not in any editor, so
+  // only the user can say what becomes of it: it is never dropped silently.
+  const askAboutConflict = (path, entry, reason, version, message = null) => {
     clearDebounce(path);
     entry.state = STATE.CONFLICT;
     entry.reason = reason || 'changed';
+    entry.refusal = message;
     entry.problem = null;
     entry.force = false; // an earlier answer was about an earlier change
     entry.over = version;
-    notify(onConflict, { path, reason: entry.reason, restored: Boolean(entry.restored) });
+    notify(onConflict, { path, reason: entry.reason, restored: Boolean(entry.restored), message });
   };
 
   // The outcome of one request. Called when the reply arrives, and with a
@@ -238,10 +242,10 @@ export function createSaveTracker({
       if (entry.over === undefined) entry.force = false;
       if (isFinalRefusal(outcome.status)) {
         result = { ...outcome, refused: true };
-        if (entry.restored && entry.content === entry.keptContent) {
-          // Kept by an earlier window, never shown since, and impossible to
-          // save: drop it.
-          entries.delete(path);
+        if (entry.restored && !entry.shown && entry.content === entry.keptContent) {
+          // Kept by an earlier window, not in the editor now, and impossible
+          // to save here: the user decides.
+          askAboutConflict(path, entry, 'refused', null, outcome.message || 'TexOwl cannot save this file.');
         } else {
           // Not saved, and said so: the badge stays and leaving the page
           // asks first, for as long as this text is in the editor.
@@ -398,7 +402,10 @@ export function createSaveTracker({
       versions.set(path, version ?? undefined);
       return diskContent;
     }
-    if (entry.content !== diskContent) return entry.content;
+    if (entry.content !== diskContent) {
+      entry.shown = true; // the editor has it: the user sees what is unsaved
+      return entry.content;
+    }
     // The disk already has this text.
     if (entry.state !== STATE.SENDING && entry.state !== STATE.CONFLICT) {
       clearDebounce(path);
@@ -462,12 +469,18 @@ export function createSaveTracker({
   /** Conflicts waiting for the user's answer. */
   const conflicts = () => [...entries.entries()]
     .filter(([, entry]) => entry.state === STATE.CONFLICT)
-    .map(([path, entry]) => ({ path, reason: entry.reason, restored: Boolean(entry.restored) }));
+    .map(([path, entry]) => ({
+      path, reason: entry.reason, restored: Boolean(entry.restored), message: entry.refusal || null,
+    }));
+
+  /** The text this window holds for `path` that is not on disk, or null. */
+  const pendingText = (path) => entries.get(path)?.content ?? null;
 
   /** The user answered a conflict: 'mine' writes this window's text over the file, 'theirs' drops it. */
   function resolveConflict(path, choice) {
     const entry = entries.get(path);
     if (!entry || entry.state !== STATE.CONFLICT) return Promise.resolve(null);
+    if (entry.reason === 'refused' && choice !== 'theirs') return Promise.resolve(null); // it cannot be written
     if (choice === 'theirs') {
       entries.delete(path);
       versions.delete(path);
@@ -500,6 +513,10 @@ export function createSaveTracker({
       entry.state = STATE.FAILED;
       entry.problem = 'TexOwl could not reach its local server.';
       scheduleRetry();
+    } else if (disk.unreadable) {
+      // The file is no longer text TexOwl can read or write (another
+      // program saved it in another encoding).
+      askAboutConflict(path, entry, 'refused', null, disk.message || 'TexOwl cannot save this file.');
     } else if (!disk.found) {
       askAboutConflict(path, entry, 'deleted', null);
     } else if (disk.content === entry.content) {
@@ -552,9 +569,7 @@ export function createSaveTracker({
    */
   function leave() {
     if (dead) return;
-    for (const entry of entries.values()) {
-      if (entry.state !== STATE.REFUSED) entry.kept = true;
-    }
+    for (const entry of entries.values()) entry.kept = true;
     persist();
     for (const [path, entry] of entries) {
       if (sendable(entry)) send(path, entry, { http: true, keepalive: true });
@@ -581,9 +596,7 @@ export function createSaveTracker({
    */
   function detach() {
     if (dead || detached) return;
-    for (const entry of entries.values()) {
-      if (entry.state !== STATE.REFUSED) entry.kept = true;
-    }
+    for (const entry of entries.values()) entry.kept = true;
     persist();
     clearDebounce();
     if (retry.timer) timers.clear(retry.timer);
@@ -625,6 +638,7 @@ export function createSaveTracker({
     drop,
     dropWaiting,
     conflicts,
+    pendingText,
     resolveConflict,
     restore,
     retryNow,

@@ -41,7 +41,7 @@ https://github.com/user-attachments/assets/003f3b69-54f6-4835-8c7e-2c1939c1e409
 | Overleaf-style split view (code + live PDF) | **Yes** | Yes | Yes | Yes, after setup |
 | Click the PDF to jump to the source (SyncTeX) | **Yes** | Yes | Yes | Yes |
 | Import an Overleaf project (.zip) | **Yes, one click** | n/a | Manual | Manual |
-| Import from GitHub (public or private) | **Yes, free** | Premium ([source](https://docs.overleaf.com/getting-started/free-and-premium-plans/plan-limits)) | No | Via Git |
+| Import from GitHub and push back (public or private) | **Yes, free** | Premium ([source](https://docs.overleaf.com/getting-started/free-and-premium-plans/plan-limits)) | No | Via Git |
 | Project history | **Full history, kept locally** | Last 24 hours ([source](https://docs.overleaf.com/writing-and-editing/history-and-versioning.md)) | No | Via Git |
 | Sync with Dropbox, Google Drive, OneDrive, iCloud | **Yes, free** | Dropbox is premium | No | Manual |
 | Finds and installs missing LaTeX packages | **Yes** | n/a (server) | Via MiKTeX | Via MiKTeX |
@@ -109,7 +109,8 @@ Overleaf is excellent for live collaboration. TexOwl is for the times you want t
 **Keep your work safe**
 - Full project history with named checkpoints, so you can go back to any earlier version
 - Sync projects through your own Dropbox, Google Drive, OneDrive or iCloud folder
-- Everything stays on your computer: no upload, no tracking, no account
+- Push a project to a GitHub repository of yours, private by default, only when you press Push
+- Everything stays on your computer unless you choose to sync or push it: no tracking, no account
 
 **Bring your projects**
 - Import an Overleaf project: download it as a .zip from Overleaf and drop it into TexOwl
@@ -187,7 +188,7 @@ Yes. TexOwl uses the TeX distribution on your computer to make the PDF. Many peo
 Yes: Windows 10 and 11, macOS on Apple Silicon and Intel, and Linux (AppImage).
 
 ### Can I sync my LaTeX projects with Dropbox, Google Drive or GitHub for free?
-Yes. TexOwl can keep projects in your Dropbox, Google Drive, OneDrive or iCloud folder, and it imports projects from GitHub, including private repositories. Both are free.
+Yes. TexOwl can keep projects in your Dropbox, Google Drive, OneDrive or iCloud folder, and it imports projects from GitHub, including private repositories, and pushes them to a repository of yours when you ask. All of it is free.
 
 ### Can I go back to an older version of my document?
 Yes. TexOwl saves a full history of every project on your computer, and you can add named checkpoints such as "submitted to journal".

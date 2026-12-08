@@ -378,7 +378,7 @@ const LatexEditor = forwardRef(({
     { label: 'Delete', icon: <Trash2 size={14} />, disabled: !hasSelection, onClick: () => runEditorCommand('delete') },
     { divider: true },
     { label: 'Show syntax problems', shortcut: 'Ctrl Shift L', icon: <CircleAlert size={14} />, onClick: () => runEditorCommand('problems') },
-    { label: 'Jump to location in PDF', icon: <Crosshair size={14} />, onClick: onJumpToPdf },
+    ...(onJumpToPdf ? [{ label: 'Jump to location in PDF', icon: <Crosshair size={14} />, onClick: onJumpToPdf }] : []),
   ];
 
   return (

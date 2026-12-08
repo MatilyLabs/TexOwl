@@ -46,14 +46,25 @@ const QUIET_SKIP = /(^|\/)(__MACOSX|\.git|\.github|\.vscode|\.idea|node_modules)
  * List the files in a zip without extracting anything. Each entry's data is
  * inflated on demand, capped at its declared size (zip bombs stop there).
  */
+// Code page 437, upper half: what the zip format says an unmarked name is
+// written in. Western European code page 850 has the accented letters of
+// names (ä ö ü ß é è à ç ñ Ü ...) at the same places.
+const CP437_UPPER = 'ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐'
+  + '└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u00a0';
+
 // Names of entries that are not marked as UTF-8. Many tools (the macOS
-// Finder among them) write UTF-8 without the mark, so that is tried first;
-// only bytes that are not valid UTF-8 are read as a legacy code page.
-function legacyEntryName(rawName) {
+// Finder among them) write UTF-8 without the mark, so that is tried first.
+// Bytes that are not valid UTF-8 are a legacy code page, and the zip does
+// not say which: Latin-1 (older Unix tools) or the zip format's own page
+// 437 (older Windows tools). The bytes 0x80-0x9F tell them apart: page 437
+// has its most common accented letters there (é ä ö ü Ü à è ç), Latin-1 only
+// invisible control characters, which no name is meant to hold.
+export function legacyEntryName(rawName) {
   try {
     return new TextDecoder('utf-8', { fatal: true }).decode(rawName);
   } catch {
-    return rawName.toString('latin1');
+    if (!rawName.some((byte) => byte >= 0x80 && byte <= 0x9f)) return rawName.toString('latin1');
+    return Array.from(rawName, (byte) => (byte < 0x80 ? String.fromCharCode(byte) : CP437_UPPER[byte - 0x80])).join('');
   }
 }
 

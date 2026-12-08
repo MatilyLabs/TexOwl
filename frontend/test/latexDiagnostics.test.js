@@ -89,7 +89,84 @@ Next paragraph.
 
 test('\\lstinline delimiters hold literal text', () => {
   const source = String.raw`Use \lstinline|{| to open and \lstinline[language=C]!if (x) { % no!.
-\lstinline{balanced()} is an ordinary argument.
+\lstinline{balanced()} is literal too.
 `;
   assert.deepEqual(scanLatexDiagnostics(source), []);
+});
+
+const messages = (source) => scanLatexDiagnostics(source).map((item) => item.message);
+
+test('\\lstinline{...} is literal up to its first closing brace', () => {
+  // listings reads it like \lstinline|...| with "}" as the end.
+  assert.deepEqual(messages(String.raw`Rate: \lstinline{a = 100% done} and more.
+
+\lstinline[language=C]{a%b} then \lstinline{a\} and \lstinline{a{b} {ok}.
+`), []);
+
+  const source = String.raw`\lstinline{a%b} {unclosed`;
+  const found = scanLatexDiagnostics(source);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].from, source.lastIndexOf('{'));
+  assert.match(found[0].message, /Unclosed opening brace/);
+
+  assert.deepEqual(messages('\\lstinline{a = 1\nnext line'), ['Unclosed \\lstinline delimiter "{".']);
+  assert.deepEqual(messages(String.raw`\lstinline{x{y}z}`), ['Unexpected closing brace "}".']);
+});
+
+test('a backslash in \\path and \\url is an ordinary character', () => {
+  assert.deepEqual(messages(String.raw`A \path{C:\dir\} B {ok}.
+A \url{C:\dir\} B {ok}.
+`), []);
+  assert.deepEqual(messages(String.raw`\path{C:\dir\} {unclosed`), ['Unclosed opening brace "{". Add the matching "}".']);
+});
+
+test('hyperref keeps the backslash as an escape in \\href and \\nolinkurl', () => {
+  assert.deepEqual(messages(String.raw`\href{http://a/\}b}{text} \href{http://a/\{b\}\%\#x}{text} \nolinkurl{a\}b} {ok}`), []);
+  // The URL does not end at "\}", so the argument is not closed.
+  assert.deepEqual(messages(String.raw`\href{C:\dir\}{text}`), ['Unclosed opening brace "{". Add the matching "}".']);
+});
+
+test('\\mintinline code is literal, between braces or two delimiters', () => {
+  assert.deepEqual(messages(String.raw`\mintinline{python}|a{%| and \mintinline{python}{a%b} {ok}.
+
+\mintinline[style=bw]{python}{d = {'a': 1} # 100%} and \mintinline{c}{a\} and \mintinline{tex}!$\begin{x}! {ok}.
+
+\mintinline{c}{if (x) { % on
+two lines }} and \mintinline{c}+{ %
++ {ok}.
+`), []);
+
+  assert.deepEqual(messages(String.raw`\mintinline{python}{a%b} $x`), ['Unclosed math delimiter $. Add $.']);
+  assert.deepEqual(messages('\\mintinline{python}{a{b}\n\nNext {ok}.'), ['Unclosed opening brace "{". Add the matching "}".']);
+  assert.deepEqual(messages('\\mintinline{python}|a{b\n\nNext {ok}.'), ['Unclosed \\mintinline delimiter "|".']);
+});
+
+test('\\url|...| and \\path|...| hold literal text', () => {
+  assert.deepEqual(messages(String.raw`Path \path|C:\temp\%x{| and \url|http://a.com/{%7E| end {ok}.`), []);
+  assert.deepEqual(messages(String.raw`\url|a%b| {unclosed`), ['Unclosed opening brace "{". Add the matching "}".']);
+  // Not closed on the line: read as ordinary LaTeX, and nothing is reported.
+  assert.deepEqual(messages(String.raw`\path|abc {ok}`), []);
+});
+
+test('the \\path of TikZ is ordinary LaTeX', () => {
+  assert.deepEqual(messages(String.raw`\path[draw] (0,0) -- (1,1) node {a};
+\path (a) edge (b); \path(0,0) node {b}; \path; \path<1-> (c) node {d};
+`), []);
+  assert.deepEqual(messages(String.raw`\path[draw] (0,0) node {x;`), ['Unclosed opening brace "{". Add the matching "}".']);
+});
+
+test('mistakes right after literal text are still reported', () => {
+  assert.deepEqual(messages(String.raw`\url{http://a/%} {unclosed`), ['Unclosed opening brace "{". Add the matching "}".']);
+  assert.deepEqual(messages(String.raw`\verb|{| \end{itemize}`), ['Unexpected \\end{itemize} without a matching \\begin.']);
+  assert.deepEqual(messages(String.raw`\href{a%}{b} $x`), ['Unclosed math delimiter $. Add $.']);
+  assert.deepEqual(messages('\\verb|abc\nnext {ok}'), ['Unclosed \\verb delimiter "|".']);
+  // "\\" is a line break; the "verb" after it is text.
+  assert.deepEqual(messages(String.raw`a\\verb|{| {ok}`), ['Unclosed opening brace "{". Add the matching "}".']);
+});
+
+test('literal commands inside comments and verbatim are not read', () => {
+  assert.deepEqual(messages('% \\verb|{\n% \\url{a\n% \\lstinline{a\n% \\mintinline{c}{a\n{ok}'), []);
+  assert.deepEqual(messages('\\begin{verbatim}\n\\verb|{\n\\lstinline{\n\\end{verbatim}\n{ok}'), []);
+  assert.deepEqual(messages('\\begin{lstlisting}\n\\url{%\n\\mintinline{c}{\n\\end{lstlisting}\n{ok}'), []);
+  assert.deepEqual(messages(String.raw`\verb+a{%}+ \verb!}! \verb*|{| \lstinline[language=C]|a{%| {ok}`), []);
 });

@@ -4,7 +4,9 @@ import fs from 'fs';
 import path from 'path';
 import multer from 'multer';
 import { v4 as uuidv4 } from 'uuid';
-import { projectPath, resolveInProject, uploadQuarantineDir } from '../config/paths.js';
+import {
+  blockedByFile, projectPath, resolveInProject, uploadQuarantineDir,
+} from '../config/paths.js';
 import { validateProject } from '../middleware/validateProject.js';
 import {
   ALLOWED_EXTENSIONS,
@@ -18,13 +20,13 @@ import {
   uploadedFileName,
   validateFileBuffer,
   validateRelativePath,
-  validateTextContent,
+  validateSavePath,
+  textContentProblem,
 } from '../security/filePolicy.js';
 import { buildProjectCompletionIndex } from '../services/completionIndex.js';
 import { flushProjectCheckpoint, scheduleProjectCheckpoint, tryProjectCheckpoint } from '../services/historyService.js';
-import { isUtf8 } from 'node:buffer';
 import {
-  checkSaveConflict, contentVersion, recordSave, keepLineEndings, isNotUtf8File, NOT_UTF8_MESSAGE,
+  checkSaveConflict, contentVersion, recordSave, keepLineEndings, unreadableText, unreadableTextFile,
 } from '../services/fileVersions.js';
 import { describeWriteError, writeFileAtomic } from '../utils/atomicWrite.js';
 import { chooseMainFile } from '../services/projectImport.js';
@@ -121,6 +123,9 @@ router.post('/', async (req, res) => {
     if (fs.existsSync(absolutePath)) {
       return res.status(400).json({ error: true, message: 'File or folder already exists' });
     }
+    if (blockedByFile(projectId, absolutePath)) {
+      return res.status(409).json({ error: true, message: FILE_IN_THE_WAY });
+    }
 
     if (!isFolder) {
       const capacityError = checkProjectCapacity(projectId, { additionalFiles: 1 });
@@ -144,6 +149,8 @@ router.post('/', async (req, res) => {
     res.status(500).json({ error: true, message: 'Failed to create item' });
   }
 });
+
+const FILE_IN_THE_WAY = 'A file has the name of a folder in this path, so nothing can be put there.';
 
 // GET /api/projects/:id/files/:path(*)
 const MIME_TYPES = {
@@ -194,10 +201,11 @@ router.get('/:path(*)', (req, res) => {
       stream().pipe(res);
     } else if (TEXT_EXTENSIONS.has(ext)) {
       const bytes = fs.readFileSync(absolutePath);
-      if (!isUtf8(bytes)) {
+      const unreadable = unreadableText(bytes);
+      if (unreadable) {
         // Read as UTF-8, every accented letter would turn into a replacement
         // character, and the first save would write those over the file.
-        return res.status(415).json({ error: true, code: 'NOT_UTF8', message: NOT_UTF8_MESSAGE });
+        return res.status(415).json({ error: true, ...unreadable });
       }
       const content = bytes.toString('utf-8');
       res.json({ data: content, version: contentVersion(content) });
@@ -222,20 +230,25 @@ router.put('/:path(*)', async (req, res) => {
   } = req.body;
   let { content } = req.body;
 
-  const validation = validateRelativePath(filePath, { kind: 'file' });
+  const validation = validateSavePath(projectId, filePath);
   if (!validation.ok || !TEXT_EXTENSIONS.has(validation.extension)) {
     return res.status(400).json({ error: true, message: validation.error || 'Only editable text files can be saved.' });
   }
-  const contentError = validateTextContent(content);
-  if (contentError) return res.status(413).json({ error: true, message: contentError });
+  const contentProblem = textContentProblem(content);
+  if (contentProblem) return res.status(contentProblem.status).json({ error: true, message: contentProblem.message });
 
   const absolutePath = resolveInProject(projectId, validation.path);
   if (!absolutePath) return res.status(400).json({ error: true, message: 'Invalid path' });
 
   try {
-    if (isNotUtf8File(absolutePath)) {
-      return res.status(415).json({ error: true, code: 'NOT_UTF8', message: NOT_UTF8_MESSAGE });
-    }
+    // What stands in the way is said before anything is read from it.
+    let inTheWay = null;
+    try { if (!fs.statSync(absolutePath).isFile()) inTheWay = 'A folder has this name, so the file cannot be saved.'; } catch { /* a new file */ }
+    if (!inTheWay && blockedByFile(projectId, absolutePath)) inTheWay = FILE_IN_THE_WAY;
+    if (inTheWay) return res.status(400).json({ error: true, message: inTheWay });
+
+    const unreadable = unreadableTextFile(absolutePath);
+    if (unreadable) return res.status(415).json({ error: true, ...unreadable });
     content = keepLineEndings(absolutePath, content);
     const conflict = checkSaveConflict(absolutePath, {
       content, baseVersion, clientId, force, overVersion,
@@ -257,9 +270,6 @@ router.put('/:path(*)', async (req, res) => {
       }
     }
     const exists = fs.existsSync(absolutePath);
-    if (exists && !fs.statSync(absolutePath).isFile()) {
-      return res.status(400).json({ error: true, message: 'A folder has this name, so the file cannot be saved.' });
-    }
     const oldSize = exists ? fs.statSync(absolutePath).size : 0;
     const contentBytes = Buffer.byteLength(content, 'utf8');
     const capacityError = checkProjectCapacity(projectId, {
@@ -349,6 +359,9 @@ router.patch('/:path(*)/move', async (req, res) => {
 
     const newAbsPath = resolveInProject(projectId, validation.path);
     if (!newAbsPath) return res.status(400).json({ error: true, message: 'Invalid path' });
+    if (blockedByFile(projectId, newAbsPath)) {
+      return res.status(409).json({ error: true, message: FILE_IN_THE_WAY });
+    }
     // The same check on disk: Windows and macOS treat "Chapters" and
     // "chapters" as one folder, so "Chapters" -> "chapters/old" is also a
     // move into itself.
@@ -420,6 +433,7 @@ router.patch('/:path(*)/move', async (req, res) => {
     await tryProjectCheckpoint(projectId, {
       trigger: 'renamed',
       message: `Rename ${oldRelPath} to ${validation.path}`,
+      forget: caseOnly ? [oldRelPath] : undefined,
     });
 
     res.json({ success: true, oldPath: oldRelPath, newPath: validation.path });
@@ -600,14 +614,11 @@ router.delete('/:path(*)', async (req, res) => {
   const projectId = req.params.id;
   const filePath = req.params.path;
 
+  // Git data, and every other path no request may name, is refused by
+  // resolveInProject, however it is spelled.
   const absolutePath = resolveInProject(projectId, filePath);
   if (!absolutePath || absolutePath === projectPath(projectId)) {
     return res.status(400).json({ error: true, message: 'Invalid path' });
-  }
-  // A project kept in the user's own folder may be a Git repository of
-  // theirs: its Git data is never TexOwl's to delete (and not in History).
-  if (String(filePath).split('/').some((part) => part.toLowerCase() === '.git')) {
-    return res.status(400).json({ error: true, message: 'Git data cannot be deleted from TexOwl.' });
   }
 
   try {

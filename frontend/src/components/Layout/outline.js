@@ -6,13 +6,29 @@ const LEVEL = { addpart: 'part', addchap: 'chapter', addsec: 'section' };
 
 // Parts of the source that are not typeset as LaTeX, so a \section inside
 // them is not a heading: verbatim-like environments, \verb|...|, and the
-// dead branch of \iffalse ... \else ... \fi.
-const SKIP_START = /\\begin\s*\{(verbatim\*?|Verbatim\*?|lstlisting|minted|comment)\}|\\iffalse(?![a-zA-Z@])|\\verb(?![a-zA-Z@])\*?/g;
-// What TeX looks at while it skips a dead branch: conditionals (and comments).
-const CONDITIONAL = /\\(if[a-zA-Z@]*|else|fi)(?![a-zA-Z@])|\\[^]|%/g;
-// Commands named \if... that are not TeX conditionals: they take braces and
-// no \fi (ifthen, etoolbox, babel, KOMA-Script), or are ordinary macros
-// (\iff, the "if and only if" arrow).
+// dead branch of a conditional: \iffalse ... up to its \else or \fi, and
+// the \else ... \fi of \iftrue.
+// One pass reads what matters for that: the start of a verbatim part, the
+// conditionals, comments, and any other command (so that the "\\" before
+// "\\iffalse" and the "\%" of "50\%" are taken as a whole).
+const TOKEN = /\\begin\s*\{(verbatim\*?|Verbatim\*?|lstlisting|minted|comment)\}|\\verb(?![a-zA-Z@])\*?|\\(if[a-zA-Z@]*|else|fi)(?![a-zA-Z@])|\\[^]|%/g;
+// What TeX itself knows as a conditional: its primitives (TeX, e-TeX and the
+// engines) and the engine tests of the iftex package (\let\ifpdf\iftrue).
+// These need a \fi whatever follows them.
+const TEX_CONDITIONAL = new Set([
+  'if', 'ifx', 'ifnum', 'ifdim', 'ifcat', 'ifodd', 'ifcase', 'iftrue', 'iffalse',
+  'ifvmode', 'ifhmode', 'ifmmode', 'ifinner', 'ifvoid', 'ifhbox', 'ifvbox', 'ifeof',
+  'ifdefined', 'ifcsname', 'iffontchar', 'ifincsname', 'ifprimitive', 'ifpdfprimitive',
+  'ifabsnum', 'ifabsdim', 'ifpdfabsnum', 'ifpdfabsdim', 'ifcondition',
+  'ifpdf', 'ifpdftex', 'ifxetex', 'ifluatex', 'iftutex',
+]);
+// The \if... names the document defines itself: a conditional with \newif,
+// a macro with \def\ifmy, \newcommand{\ifmy} and the like.
+const DEFINITION = /\\(newif|[egx]?def|(?:new|renew|provide)(?:command|robustcmd)|DeclareRobustCommand|(?:New|Renew|Provide|Declare)(?:Expandable)?DocumentCommand)\*?\s*\{?\s*\\(if[a-zA-Z@]+)/g;
+// Well-known \if... macros that are not conditionals and have no \fi
+// (ifthen, etoolbox, babel, KOMA-Script; \iff is the "if and only if"
+// arrow). They are listed for the forms where no brace follows the name,
+// such as "\iff b", "\ifdef\foo{..}{..}" and "\ifoot[..]{..}".
 const BRACE_STYLE_IF = new Set([
   'iff', 'iflanguage', 'ifoot', 'ifthispageodd', 'ifstr',
   'ifthenelse', 'ifdef', 'ifundef', 'ifcsdef', 'ifcsundef', 'ifdefmacro', 'ifcsmacro',
@@ -32,6 +48,26 @@ const namesConditional = (text, at) => {
   return NAMED_BEFORE.test(before) || LET_BEFORE.test(before);
 };
 
+// Does the command \name at `at`, which ends at `after`, open a conditional
+// that has its own \else and \fi? TeX goes by what the name means at that
+// point: a primitive or a \newif name does, any other \if... is a macro
+// (\ifthenelse{..}{..}{..}, \ifdraft{..}{..}, \iffieldundef{..}{..}{..}).
+// The text does not show what packages define, so a name it does not define
+// is judged by its form: a macro takes its arguments in braces, a
+// conditional made with \newif is followed by something else. A wrong guess
+// of "macro" shows a heading too many; a wrong guess of "conditional" would
+// hide every heading after it.
+function opensConditional(text, name, at, after, definitions) {
+  if (namesConditional(text, at)) return false;
+  if (TEX_CONDITIONAL.has(name)) return true;
+  const defined = definitions().get(name); // true: \newif, false: a macro
+  if (defined !== undefined) return defined;
+  if (BRACE_STYLE_IF.has(name)) return false;
+  let next = after;
+  while (text[next] === ' ' || text[next] === '\t') next += 1;
+  return text[next] !== '{';
+}
+
 // End of the environment `name` that begins before `from`.
 function endOfEnvironment(text, name, from) {
   const end = new RegExp(`\\\\end\\s*\\{${name.replace('*', '\\*')}\\}`, 'g');
@@ -46,35 +82,15 @@ function endOfVerb(text, from, lineEnd) {
   return Math.max(from, lineEnd);
 }
 
-// End of the branch \iffalse skips: its own \else (what follows is live
-// again) or \fi, past the conditionals nested inside it.
-function endOfDeadBranch(text, from) {
-  CONDITIONAL.lastIndex = from;
-  let depth = 0;
-  let match;
-  while ((match = CONDITIONAL.exec(text)) !== null) {
-    if (match[0] === '%') {
-      const lineEnd = text.indexOf('\n', match.index);
-      if (lineEnd === -1) return text.length;
-      CONDITIONAL.lastIndex = lineEnd;
-    } else if (match[1] === 'fi') {
-      if (depth === 0) return CONDITIONAL.lastIndex;
-      depth -= 1;
-    } else if (match[1] === 'else') {
-      if (depth === 0) return CONDITIONAL.lastIndex;
-    } else if (match[1] && !BRACE_STYLE_IF.has(match[1]) && !namesConditional(text, match.index)) {
-      depth += 1;
-    }
-  }
-  return text.length;
-}
-
-function skippedRanges(text, commentAt) {
+function skippedRanges(text) {
   const ranges = [];
-  // Matches come in order, so line starts and ends are found by walking
-  // forward once (a very long line is not rescanned per match).
-  let lineStart = 0;
-  let scanned = 0;
+  // The conditionals open in live text, innermost last: true for \iftrue,
+  // whose \else branch is dead. The branches of the others are all shown.
+  const open = [];
+  let deadFrom = -1; // start of the dead branch being skipped, or -1
+  let depth = 0; // conditionals opened inside that dead branch
+  // Matches come in order, so the end of a line is found by walking forward
+  // once (a very long line is not rescanned per match).
   let lineEnd = -1;
   const endOfLine = (from) => {
     if (lineEnd < from) {
@@ -83,25 +99,54 @@ function skippedRanges(text, commentAt) {
     }
     return lineEnd;
   };
-  SKIP_START.lastIndex = 0;
+  let defined = null; // read once, when the first \if... name asks
+  const definitions = () => {
+    if (!defined) defined = new Map(Array.from(text.matchAll(DEFINITION), (found) => [found[2], found[1] === 'newif']));
+    return defined;
+  };
+  TOKEN.lastIndex = 0;
   let match;
-  while ((match = SKIP_START.exec(text)) !== null) {
+  while ((match = TOKEN.exec(text)) !== null) {
     const at = match.index;
-    const after = SKIP_START.lastIndex;
-    for (; scanned < at; scanned += 1) if (text[scanned] === '\n') lineStart = scanned + 1;
-    if (commentAt(lineStart) < at) continue; // "% \iffalse" starts nothing
-    let end;
-    if (match[1]) {
-      end = endOfEnvironment(text, match[1], after);
-    } else if (match[0].startsWith('\\verb')) {
-      end = endOfVerb(text, after, endOfLine(after));
-    } else {
-      if (LET_BEFORE.test(text.slice(Math.max(0, at - 80), at))) continue;
-      end = endOfDeadBranch(text, after);
+    const after = TOKEN.lastIndex;
+    const word = match[2];
+    if (match[0] === '%') { // a comment: "% \iffalse" starts nothing
+      TOKEN.lastIndex = endOfLine(at);
+      continue;
     }
-    ranges.push([at, end]);
-    SKIP_START.lastIndex = Math.max(end, after);
+    const opens = Boolean(word) && word.startsWith('if') && opensConditional(text, word, at, after, definitions);
+    if (deadFrom >= 0) {
+      // TeX reads a dead branch for conditionals only, so \verb and
+      // verbatim mean nothing here. The branch ends at its own \else (what
+      // follows is live again) or \fi, past the conditionals inside it.
+      if (opens) {
+        depth += 1;
+      } else if (word === 'fi' && depth > 0) {
+        depth -= 1;
+      } else if ((word === 'fi' || word === 'else') && depth === 0) {
+        ranges.push([deadFrom, after]);
+        deadFrom = -1;
+        if (word === 'else') open.push(false);
+      }
+    } else if (match[1]) {
+      const end = endOfEnvironment(text, match[1], after);
+      ranges.push([at, end]);
+      TOKEN.lastIndex = end;
+    } else if (match[0].startsWith('\\verb')) {
+      const end = endOfVerb(text, after, endOfLine(after));
+      ranges.push([at, end]);
+      TOKEN.lastIndex = Math.max(end, after);
+    } else if (opens) {
+      if (word === 'iffalse') deadFrom = at;
+      else open.push(word === 'iftrue');
+    } else if (word === 'else') {
+      // The dead branch that starts here runs to the \fi of its \iftrue.
+      if (open[open.length - 1]) { open.pop(); deadFrom = at; }
+    } else if (word === 'fi') {
+      open.pop();
+    }
   }
+  if (deadFrom >= 0) ranges.push([deadFrom, text.length]);
   return ranges;
 }
 
@@ -159,15 +204,15 @@ export function plainTitle(raw) {
  * offset of the heading command in the editor, which counts every line break
  * as one character (so "\r\n" in a Windows file is one). Handles starred and
  * short-title forms (\section*{..}, \section[short]{..}), titles with nested
- * braces, and skips headings that are commented out or inside
- * verbatim/comment/\verb/\iffalse.
+ * braces, and skips headings that are commented out, inside
+ * verbatim/comment/\verb, or in the dead branch of \iffalse or \iftrue.
  */
 export function parseOutline(source) {
   if (!source) return [];
   const text = source.includes('\r') ? source.replace(/\r\n?/g, '\n') : source;
   const items = [];
   const commentAt = commentFinder(text);
-  const ranges = skippedRanges(text, commentAt);
+  const ranges = skippedRanges(text);
   let rangeIndex = 0;
   // Start of the line holding the current match, found by walking forward
   // (matches come in order), so a very long line is not rescanned per match.

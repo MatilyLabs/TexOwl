@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { TextDecoder } from 'util';
-import { projectPath } from '../config/paths.js';
+import { projectPath, resolveInProject } from '../config/paths.js';
 
 const envLimit = (name, fallback) => {
   const value = Number.parseInt(process.env[name] || '', 10);
@@ -97,6 +97,56 @@ export function validateRelativePath(input, { kind = 'file', requireAllowedExten
   }
 
   return { ok: true, path: segments.join('/'), extension };
+}
+
+/**
+ * The path of something that is already in the project or in its history. A
+ * folder opened from disk may hold names TexOwl would not make itself (a
+ * leading dot or hyphen, accents written as two characters, as macOS does).
+ * They are used exactly as they are: never refused for their looks, never
+ * rewritten into another name.
+ */
+export function validateExistingPath(input, { kind = 'file' } = {}) {
+  if (typeof input !== 'string' || input.length === 0) {
+    return { ok: false, error: 'A path is required.' };
+  }
+  if (input.includes('\\') || input.startsWith('/') || path.isAbsolute(input)) {
+    return { ok: false, error: 'Only relative project paths are allowed.' };
+  }
+  const segments = input.split('/');
+  for (const segment of segments) {
+    if (!segment || segment === '.' || segment === '..' || segment.includes('\0')) {
+      return { ok: false, error: 'Empty, dot, and parent path segments are not allowed.' };
+    }
+    if (segment.toLowerCase() === '.git') {
+      return { ok: false, error: 'That name is reserved and cannot be used.' };
+    }
+  }
+  return { ok: true, path: input, extension: kind === 'file' ? path.extname(segments.at(-1)).toLowerCase() : '' };
+}
+
+/**
+ * The path a save goes to. A file that is there keeps its name; only a new
+ * file must have a name TexOwl makes.
+ */
+export function validateSavePath(projectId, input) {
+  const existing = validateExistingPath(input);
+  if (existing.ok) {
+    const absolutePath = resolveInProject(projectId, existing.path);
+    try {
+      if (absolutePath && fs.statSync(absolutePath).isFile()) return existing;
+    } catch { /* not there: a new file */ }
+  }
+  return validateRelativePath(input, { kind: 'file' });
+}
+
+/** Why this text cannot be saved, or null: { status, message }. */
+export function textContentProblem(content) {
+  if (typeof content !== 'string') return { status: 400, message: 'File content must be text.' };
+  // Not a matter of size: no smaller version of it could be saved either.
+  if (content.includes('\0')) return { status: 415, message: 'Text files cannot contain null bytes.' };
+  const tooLarge = validateTextContent(content);
+  return tooLarge ? { status: 413, message: tooLarge } : null;
 }
 
 export function validateTextContent(content) {

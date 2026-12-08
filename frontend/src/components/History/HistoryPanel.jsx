@@ -5,6 +5,7 @@ import {
   FileText,
   GitCommitHorizontal,
   GitCompare,
+  Github,
   History,
   Loader2,
   RefreshCw,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react';
 import api from '../../services/api.js';
 import { useDialog } from '../Common/DialogProvider.jsx';
+import { GITHUB_PUSH_EVENT } from '../../services/github.js';
 
 const statusLabel = { A: 'Added', M: 'Modified', D: 'Deleted', R: 'Renamed', C: 'Copied' };
 
@@ -226,6 +228,13 @@ export default function HistoryPanel({ projectId, onBeforeRestore, onRestored })
             <CloudUpload size={13} /> Back up now
           </button>
         </div>
+        <button
+          onClick={() => window.dispatchEvent(new CustomEvent(GITHUB_PUSH_EVENT))}
+          className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-lg border border-line px-3 py-2 text-xs font-semibold text-ink hover:bg-sel"
+          title="Send the project as it is now to a GitHub repository. Nothing is pushed until you ask."
+        >
+          <Github size={13} /> Push to GitHub
+        </button>
         <div className="mt-3 flex items-center gap-2 rounded-lg border border-line bg-well/60 px-3 py-2 text-[11px] text-muted">
           <ShieldCheck size={14} className="text-accent" />
           <span>{storeState?.objectStore?.driver === 'r2' ? 'Cloud backups use Cloudflare R2' : 'Cloud R2 is ready when configured'}</span>

@@ -11,20 +11,82 @@ const LITERAL_ENVIRONMENTS = new Set([
 
 // Commands whose first argument is a URL or a path: % # & _ ~ are ordinary
 // characters there.
-const URL_COMMAND = /^\\(?:url|path|nolinkurl|href)(?![A-Za-z@])\s*(?:\[[^\]\n]*\])?\s*\{/;
+const URL_COMMAND = /^\\(url|path|nolinkurl|href)(?![A-Za-z@])\s*(?:\[[^\]\n]*\])?\s*\{/;
+// hyperref reads the URL of these with "\" still an escape, so that "\}" is
+// a brace in the URL. \path and the url package's \url take "\" as a plain
+// character: \path{C:\dir\} ends at its brace.
+const ESCAPES_IN_URL = new Set(['href', 'nolinkurl']);
+
+// Commands whose text is literal, between two delimiters: \verb|...|,
+// \lstinline|...| (listings), \mintinline{python}|...| (minted) and the
+// \url|...| and \path|...| of the url package. A "%" or a "{" means nothing
+// in it. \path is also a TikZ command, which is never followed directly by
+// one of the characters allowed here.
+const DELIMITED_COMMAND = [
+  /^\\(verb)\*?([^\sA-Za-z])/,
+  /^\\(lstinline)(?![A-Za-z@])(?:\[[^\]\n]*\])?([^\sA-Za-z[])/,
+  /^\\(mintinline)(?![A-Za-z@])(?:\[[^\]\n]*\])?\{[^{}\n]*\}([^\sA-Za-z[])/,
+  /^\\(url|path)(?![A-Za-z@])([^\sA-Za-z{[(<;\\])/,
+];
 
 // End of the {argument} that opens at open, or -1 when it is not closed
 // within the paragraph (the usual brace check then reports it).
-function endOfLiteralArgument(source, open) {
+function endOfLiteralArgument(source, open, escapes) {
   let depth = 0;
   for (let index = open; index < source.length; index++) {
     const char = source[index];
-    if (char === '\\') index++;
+    if (char === '\\' && escapes) index++;
     else if (char === '{') depth++;
     else if (char === '}' && --depth === 0) return index + 1;
     else if (char === '\n' && /^[ \t]*\n/.test(source.slice(index + 1, index + 80))) return -1;
   }
   return -1;
+}
+
+// Where the paragraph that holds index ends: at the next blank line.
+function endOfParagraph(source, index) {
+  const blank = /\n[ \t]*\n/g;
+  blank.lastIndex = index;
+  return blank.exec(source)?.index ?? source.length;
+}
+
+/**
+ * The literal text of the command at index, if it is one that reads its
+ * argument as written: { end } where scanning goes on after it, with
+ * `unclosed` naming the delimiter when the text is not closed. Null when
+ * the command is to be read as ordinary LaTeX.
+ */
+function literalTextAt(source, index) {
+  const ahead = source.slice(index, index + 200);
+  const url = URL_COMMAND.exec(ahead);
+  if (url) {
+    const end = endOfLiteralArgument(source, index + url[0].length - 1, ESCAPES_IN_URL.has(url[1]));
+    return end > 0 ? { end } : null;
+  }
+
+  let found = null;
+  for (const pattern of DELIMITED_COMMAND) {
+    found = pattern.exec(ahead);
+    if (found) break;
+  }
+  if (!found) return null;
+  const [command, name, delimiter] = found;
+  const start = index + command.length; // first character of the literal text
+  // minted reads \mintinline{python}{...} up to the matching brace.
+  if (name === 'mintinline' && delimiter === '{') {
+    const end = endOfLiteralArgument(source, start - 1, false);
+    return end > 0 ? { end } : null;
+  }
+  // listings ends \lstinline{...} at the first "}", whatever is in between.
+  const closer = name === 'lstinline' && delimiter === '{' ? '}' : delimiter;
+  // Only minted lets the text run on to the next line.
+  const newline = source.indexOf('\n', start);
+  const boundary = name === 'mintinline' ? endOfParagraph(source, start) : newline < 0 ? source.length : newline;
+  const closing = source.indexOf(closer, start);
+  if (closing >= 0 && closing < boundary) return { end: closing + 1 };
+  // An unclosed \url or \path is left to the ordinary checks.
+  if (name === 'url' || name === 'path') return null;
+  return { end: boundary, unclosed: `Unclosed \\${name} delimiter "${delimiter}".` };
 }
 
 function isEscaped(source, index) {
@@ -89,32 +151,10 @@ export function scanLatexDiagnostics(source) {
     }
 
     if (char === '\\' && !isEscaped(source, index)) {
-      const ahead = source.slice(index, index + 200);
-      const url = URL_COMMAND.exec(ahead);
-      if (url) {
-        const end = endOfLiteralArgument(source, index + url[0].length - 1);
-        if (end > 0) {
-          index = end;
-          continue;
-        }
-      }
-
-      // \verb|...| and \lstinline|...| (listings; "{" is not a delimiter
-      // there: \lstinline{...} is an ordinary argument).
-      const verb = /^\\verb\*?([^\sA-Za-z])/.exec(ahead)
-        || /^\\lstinline(?![A-Za-z@])(?:\[[^\]\n]*\])?([^\sA-Za-z{[])/.exec(ahead);
-      if (verb) {
-        const delimiter = verb[1];
-        const contentStart = index + verb[0].length;
-        const lineEnd = source.indexOf('\n', contentStart);
-        const boundary = lineEnd < 0 ? length : lineEnd;
-        const closing = source.indexOf(delimiter, contentStart);
-        if (closing < 0 || closing >= boundary) {
-          diagnostics.push(problem(index, length, `Unclosed ${verb[0].startsWith('\\lst') ? '\\lstinline' : '\\verb'} delimiter "${delimiter}".`));
-          index = boundary;
-        } else {
-          index = closing + 1;
-        }
+      const literal = literalTextAt(source, index);
+      if (literal) {
+        if (literal.unclosed) diagnostics.push(problem(index, length, literal.unclosed));
+        index = literal.end;
         continue;
       }
 

@@ -208,9 +208,12 @@ router.post('/open-file', requireLocalAction, async (req, res, next) => {
 
 // PUT /api/projects/:id - update name/description/compiler/main_file
 const MAX_PROJECT_NAME = 200;
+const MAX_PROJECT_DESCRIPTION = 2000;
 const projectNameError = (name) => {
   if (typeof name !== 'string' || !name.trim()) return 'Project name is required';
   if (name.trim().length > MAX_PROJECT_NAME) return `Project name must be at most ${MAX_PROJECT_NAME} characters`;
+  // A name is one line: it is shown in lists, titles and file names.
+  if (/[\u0000-\u001f\u007f]/.test(name.trim())) return 'Project name cannot contain line breaks or tabs';
   return null;
 };
 
@@ -219,6 +222,9 @@ router.put('/:id', validateProject, (req, res, next) => {
   let { name } = req.body;
   if (description != null && typeof description !== 'string') {
     return res.status(400).json({ error: true, message: 'The description must be text.' });
+  }
+  if (description != null && description.length > MAX_PROJECT_DESCRIPTION) {
+    return res.status(400).json({ error: true, message: `The description must be at most ${MAX_PROJECT_DESCRIPTION} characters.` });
   }
   if (main_file != null && typeof main_file !== 'string') {
     return res.status(400).json({ error: true, message: 'The main document must be a file path.' });

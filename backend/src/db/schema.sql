@@ -62,3 +62,17 @@ CREATE TABLE IF NOT EXISTS project_sync (
     last_synced_at DATETIME,
     last_error TEXT
 );
+
+-- The GitHub repository a project is pushed to, one row per linked project.
+-- pushed_commit: the commit TexOwl put on the branch last (to notice changes
+-- made on GitHub since); pushed_revision: the local version it was made from.
+CREATE TABLE IF NOT EXISTS github_links (
+    project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    repo TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    private INTEGER DEFAULT 1,
+    pushed_commit TEXT,
+    pushed_revision TEXT,
+    pushed_at TEXT,
+    linked_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);

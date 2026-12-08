@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   BookOpen, Bug, ChartBar, Check, ChevronDown, Code2, Copy, FileArchive, Lightbulb,
-  FilePlus, FileSearch, FileType, FolderPlus, HelpCircle, Home, Menu,
+  FilePlus, FileSearch, FileType, FolderPlus, Github, HelpCircle, Home, Menu,
   Moon, Play, RefreshCw, Settings, Sun, Upload, WrapText, Wrench, ZoomIn, ZoomOut,
 } from 'lucide-react';
 import useTheme from '../../hooks/useTheme.js';
@@ -12,6 +12,7 @@ import TexOwlLogo from '../Brand/TexOwlLogo.jsx';
 import SyncMenu from '../Sync/SyncMenu.jsx';
 import api from '../../services/api.js';
 import { BUG_URL, FEATURE_URL } from '../../services/desktop.js';
+import { GITHUB_PUSH_EVENT } from '../../services/github.js';
 
 const dispatchEditorEvent = (name, detail) => {
   window.dispatchEvent(new CustomEvent(name, { detail }));
@@ -124,6 +125,8 @@ export default function Header() {
       { divider: true },
       { label: 'Word count', icon: <ChartBar size={14} />, onClick: () => dispatchEditorEvent('texowl:request-word-count') },
       { label: 'Make a project copy', icon: <Copy size={14} />, onClick: duplicateProject },
+      { divider: true },
+      { label: 'Push to GitHub', icon: <Github size={14} />, onClick: () => dispatchEditorEvent(GITHUB_PUSH_EVENT) },
     ],
     Help: [
       { label: 'TeX setup and packages', icon: <Wrench size={14} />, onClick: () => navigate('/app/setup') },

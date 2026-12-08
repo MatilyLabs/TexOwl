@@ -101,7 +101,7 @@ export default function GithubConnectDialog({ open, onClose, onConnected }) {
           <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-ink text-panel"><Github size={22} /></span>
           <div>
             <h2 id="gh-connect-title" className="text-lg font-bold text-ink">Connect GitHub</h2>
-            <p className="text-xs text-muted">Import your private repositories into TexOwl.</p>
+            <p className="text-xs text-muted">Import your repositories, and push projects when you choose to.</p>
           </div>
         </div>
 
@@ -137,7 +137,7 @@ export default function GithubConnectDialog({ open, onClose, onConnected }) {
             <CheckCircle2 size={40} className="mx-auto text-good" />
             <div>
               <p className="font-bold text-ink">Connected as @{user?.login}</p>
-              <p className="mt-1 text-sm text-muted">Private repositories you can read now import directly.</p>
+              <p className="mt-1 text-sm text-muted">Your private repositories now import directly, and projects can be pushed to GitHub.</p>
             </div>
             <button onClick={onClose} className="rounded-xl bg-accent px-6 py-2.5 text-sm font-bold text-accent-ink hover:bg-accent-hi">Done</button>
           </div>
@@ -157,7 +157,7 @@ export default function GithubConnectDialog({ open, onClose, onConnected }) {
 
         <p className="mt-6 flex items-start gap-2 border-t border-line pt-4 text-[11px] leading-4 text-muted">
           <ShieldCheck size={14} className="mt-px flex-shrink-0" />
-          TexOwl only downloads repositories you choose to import and never changes them. The sign-in stays on this computer, encrypted with a key in your system keychain.
+          TexOwl downloads only the repositories you choose to import, and changes a repository only when you push a project to it. The sign-in stays on this computer, encrypted with a key in your system keychain.
         </p>
       </div>
     </div>

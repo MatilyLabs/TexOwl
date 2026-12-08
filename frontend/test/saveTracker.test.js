@@ -96,7 +96,7 @@ function fakeStore() {
 }
 
 let clientCount = 0;
-function open(server, { store = fakeStore(), clock = fakeClock(), project = 'p1' } = {}) {
+function open(server, { store = fakeStore(), clock = fakeClock(), project = 'p1', readFile = null } = {}) {
   const client = `client-${++clientCount}`;
   const events = [];
   const storage = createUnsavedStorage(project, store);
@@ -106,12 +106,12 @@ function open(server, { store = fakeStore(), clock = fakeClock(), project = 'p1'
       if (server.hold) server.held.push(answer);
       else answer();
     }),
-    readFile: async (path) => {
+    readFile: readFile || (async (path) => {
       if (server.down) throw new Error('unreachable');
       return server.disk.has(path)
         ? { found: true, content: server.disk.get(path), version: versionOf(server.disk.get(path)) }
         : { found: false };
-    },
+    }),
     storage,
     timers: clock,
     // 'held': marked as not saved, but not retried (the server refuses it).
@@ -302,9 +302,10 @@ test('a kept edit of a file that was deleted asks instead of recreating it', asy
   assert.equal(server.disk.get('notes.tex'), 'more notes');
 });
 
-test('kept entries that are not real file paths, or can never be saved, are dropped quietly', async () => {
+test('kept entries that are not real file paths are dropped; one that can never be saved is the user\'s to decide', async () => {
   // QA: a stored entry named "null" (and one for a blocked file type) left
-  // "Not saved" and the leave prompt on for ever.
+  // "Not saved" and the leave prompt on for ever. Round 8: dropping real
+  // text quietly lost it, so the user is asked once instead.
   const server = fakeServer({ 'main.tex': 'old', 'notes.exe': 'bin' });
   const store = fakeStore();
   store.setItem('texowl-unsaved:p1', JSON.stringify({
@@ -317,10 +318,18 @@ test('kept entries that are not real file paths, or can never be saved, are drop
   const { tracker, events, kept, clock } = open(server, { store });
   await tracker.restore();
   await clock.advance(60_000);
+  assert.equal(names(events, 'refused').length, 0, 'no "cannot be saved" alert about an edit that is in no editor');
+  assert.deepEqual(server.log.map((entry) => entry.path), ['notes.exe'], 'tried once, never retried');
+  assert.deepEqual(names(events, 'conflict'), [['conflict', 'notes.exe', 'refused', true]]);
+  assert.deepEqual(Object.keys(kept()), ['notes.exe'], 'kept until the user answers');
+  assert.equal(tracker.pendingText('notes.exe'), 'x');
+  assert.equal(await tracker.resolveConflict('notes.exe', 'mine'), null, 'it cannot be written, whatever the answer');
+  assert.equal(tracker.hasProblem(), true);
+  await tracker.resolveConflict('notes.exe', 'theirs');
   assert.equal(tracker.hasProblem(), false);
   assert.deepEqual(kept(), {});
-  assert.equal(names(events, 'refused').length, 0, 'no alert about an edit the user never saw');
-  assert.deepEqual(server.log.map((entry) => entry.path), ['notes.exe'], 'tried once, never retried');
+  await clock.advance(60_000);
+  assert.equal(server.log.length, 1);
 });
 
 test('saving with no file open does nothing', async () => {
@@ -525,13 +534,14 @@ test('a file the server refuses as too large is reported once and not sent again
   assert.equal(server.log.length, 1, 'not sent again while it is no shorter');
   assert.equal(tracker.hasProblem(), true, 'leaving the page asks first: this text is not on disk');
   assert.deepEqual(events.at(-1), ['status', 'status 413', 'held'], '"Not saved", without "retrying"');
-  assert.deepEqual(kept(), {});
+  assert.deepEqual(Object.keys(kept()), ['big.tex'], 'kept in the browser: it is nowhere else');
   assert.equal(openFile('big.tex'), 'x'.repeat(101), 'the editor still shows the typed text');
   server.status.clear();
   tracker.edit('big.tex', 'shorter');
   await clock.advance(1500);
   assert.equal(server.disk.get('big.tex'), 'shorter');
   assert.equal(tracker.hasProblem(), false);
+  assert.deepEqual(kept(), {});
   assert.deepEqual(names(events, 'status').at(-1), ['status', null], 'the mark goes when the text is saved');
 });
 
@@ -925,4 +935,71 @@ test('when the browser storage is full, an older kept copy does not stay behind'
   first.tracker.edit('main.tex', 'y'.repeat(500));
   await first.clock.advance(1500);
   assert.deepEqual(first.kept(), {}, 'nothing fits: nothing older is left to come back');
+});
+
+test('refused text survives leaving the project inside the app, and comes back in the editor', async () => {
+  // QA round 8: over the size limit, then the logo or Back: nothing asked,
+  // nothing kept, the text gone.
+  const server = fakeServer({ 'big.tex': 'small', 'other.tex': 'o' });
+  const store = fakeStore();
+  const first = open(server, { store });
+  first.openFile('big.tex');
+  server.status.set('big.tex', 413);
+  first.tracker.edit('big.tex', 'x'.repeat(100));
+  await first.clock.advance(1500);
+  first.tracker.edit('big.tex', 'x'.repeat(120)); // typed on, not sent again
+  first.tracker.detach();
+  assert.equal(first.kept()['big.tex'].content, 'x'.repeat(120), 'the latest text is kept');
+
+  // Back in the project with that file open: as before, in the editor.
+  const next = open(server, { store });
+  const restoring = next.tracker.restore();
+  assert.equal(next.openFile('big.tex'), 'x'.repeat(120));
+  await restoring;
+  await next.clock.advance(60_000);
+  assert.equal(names(next.events, 'conflict').length, 0, 'no question about text that is on screen');
+  assert.deepEqual(names(next.events, 'refused'), [['refused', 'big.tex', 413]]);
+  assert.equal(next.tracker.hasProblem(), true);
+  assert.equal(server.disk.get('big.tex'), 'small');
+});
+
+test('refused text of a file that is not opened again is asked about, not dropped', async () => {
+  const server = fakeServer({ 'big.tex': 'small', 'other.tex': 'o' });
+  const store = fakeStore();
+  const first = open(server, { store });
+  first.openFile('big.tex');
+  server.status.set('big.tex', 413);
+  first.tracker.edit('big.tex', 'x'.repeat(100));
+  await first.clock.advance(1500);
+  first.tracker.detach();
+
+  const next = open(server, { store });
+  next.openFile('other.tex');
+  await next.tracker.restore();
+  await next.clock.advance(60_000);
+  assert.deepEqual(names(next.events, 'conflict'), [['conflict', 'big.tex', 'refused', true]]);
+  assert.equal(next.tracker.conflicts()[0].message, 'status 413');
+  assert.equal(next.tracker.pendingText('big.tex'), 'x'.repeat(100));
+  assert.equal(next.kept()['big.tex'].content, 'x'.repeat(100), 'still kept while the question is open');
+});
+
+test('kept text for a file that can no longer be read as text is asked about, not dropped', async () => {
+  // QA round 8: the file was saved as Latin-1 by another program while the
+  // server was down; the kept edit vanished without a word.
+  const server = fakeServer({ 'sec.tex': 'old' });
+  const store = fakeStore();
+  store.setItem('texowl-unsaved:p1', JSON.stringify({
+    'sec.tex': { content: 'old % KEPT', baseVersion: versionOf('old') },
+  }));
+  const { tracker, events, kept, clock } = open(server, {
+    store,
+    readFile: async () => ({ found: true, unreadable: true, message: 'Not UTF-8.' }),
+  });
+  await tracker.restore();
+  await clock.advance(60_000);
+  assert.deepEqual(names(events, 'conflict'), [['conflict', 'sec.tex', 'refused', true]]);
+  assert.equal(tracker.conflicts()[0].message, 'Not UTF-8.');
+  assert.equal(server.log.length, 0, 'nothing is sent to a file that cannot take it');
+  assert.equal(kept()['sec.tex'].content, 'old % KEPT');
+  assert.equal(server.disk.get('sec.tex'), 'old');
 });

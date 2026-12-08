@@ -185,3 +185,11 @@ test('a zip with a file and a folder of the same name keeps one and reports the 
     assert.equal(skipped[0].reason, 'a file and a folder have the same name');
   }
 });
+
+test('a zip name that is not UTF-8 is read in the zip code page', async () => {
+  const { legacyEntryName } = await import('../src/services/projectImport.js');
+  assert.equal(legacyEntryName(Buffer.from([0x9a, 0x62, 0x65, 0x72, 0x2e, 0x74, 0x65, 0x78])), '\u00dcber.tex');
+  assert.equal(legacyEntryName(Buffer.from([0x63, 0x61, 0x66, 0x82, 0x2e, 0x74, 0x65, 0x78])), 'caf\u00e9.tex');
+  assert.equal(legacyEntryName(Buffer.from('\u00dcbersicht.tex', 'utf8')), '\u00dcbersicht.tex'); // unmarked UTF-8 stays UTF-8
+  assert.equal(legacyEntryName(Buffer.from([0x63, 0xe9])), 'c\u00e9'); // can be Latin-1: read as Latin-1
+});

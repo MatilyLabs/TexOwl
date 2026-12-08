@@ -6,9 +6,11 @@ import { promisify } from 'util';
 import {
   historyTempDir,
   projectPath,
+  publishRepositoryPath,
   repositoryPath,
 } from '../config/paths.js';
-import { IGNORED_BUILD_SUFFIXES, isIgnoredBuildArtifact, validateRelativePath } from '../security/filePolicy.js';
+import { IGNORED_BUILD_SUFFIXES, isIgnoredBuildArtifact, validateExistingPath } from '../security/filePolicy.js';
+import { unreadableText } from './fileVersions.js';
 import { getObjectStore, getObjectStoreStatus } from './objectStore.js';
 
 const execFileAsync = promisify(execFile);
@@ -72,15 +74,28 @@ async function runGit(projectId, args, options = {}) {
     windowsHide: true,
     encoding: options.encoding || 'utf8',
     maxBuffer: options.maxBuffer || MAX_GIT_OUTPUT,
+    ...(options.timeout ? { timeout: options.timeout } : {}),
     env: {
       ...process.env,
       GIT_AUTHOR_NAME: HISTORY_AUTHOR_NAME,
       GIT_AUTHOR_EMAIL: HISTORY_AUTHOR_EMAIL,
       GIT_COMMITTER_NAME: HISTORY_AUTHOR_NAME,
       GIT_COMMITTER_EMAIL: HISTORY_AUTHOR_EMAIL,
+      ...options.env,
     },
   });
   return result.stdout;
+}
+
+// A file of a version is named as that version has it, whatever characters
+// the name holds: never read as a pattern.
+const literal = (relativePath) => `:(literal)${relativePath}`;
+
+/** The path of a file in the history, or an error for the reply. */
+function historyPath(relativePath) {
+  const validation = validateExistingPath(relativePath);
+  if (validation.ok) return validation.path;
+  throw Object.assign(new Error(validation.error || 'Invalid file path'), { status: 400 });
 }
 
 /** runGit with text for the command's standard input (lists of paths). */
@@ -329,6 +344,12 @@ async function checkpointInternal(projectId, options = {}) {
     // Drop anything an older TexOwl already recorded through a link.
     await runGit(projectId, ['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', ...links.map((link) => `:(literal)${link}`)]);
   }
+  if (options.forget?.length) {
+    // A rename that only changes capitals ("Chapter.tex" to "chapter.tex"):
+    // on Windows and macOS Git takes both for one file and would keep the old
+    // name for ever. Dropped here, it is recorded again under the new one.
+    await runGit(projectId, ['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', ...options.forget.map(literal)]);
+  }
   await addAllFiles(projectId, [...links, ...nested]);
   await recordNestedFiles(projectId, nested);
   // A link or a repository folder the scan above did not reach (very large
@@ -378,6 +399,24 @@ export async function ensureProjectHistory(projectId) {
 export async function checkpointProject(projectId, options = {}) {
   if (!(await historyAvailable())) return null;
   return enqueue(projectId, () => checkpointInternal(projectId, options));
+}
+
+/**
+ * Work that reads the project's history repository and must not run while a
+ * checkpoint or a restore does (pushing to GitHub). `work` receives
+ * `git(args, options)` for commands in the repository and
+ * `checkpoint(options)`, which records the project as it is now and returns
+ * the revision.
+ */
+export async function useProjectRepository(projectId, work) {
+  if (!(await historyAvailable())) throw historyUnavailable();
+  return enqueue(projectId, () => work({
+    git: (args, options) => runGit(projectId, args, options),
+    checkpoint: (options = {}) => {
+      clearCheckpointTimers(projectId);
+      return checkpointInternal(projectId, options);
+    },
+  }));
 }
 
 function clearCheckpointTimers(projectId) {
@@ -512,20 +551,20 @@ export function getProjectHistoryState(projectId) {
 export function getRevisionFile(projectId, revision, relativePath) {
   return enqueue(projectId, async () => {
     await ensureRepositoryInternal(projectId);
-    const validation = validateRelativePath(relativePath, { kind: 'file', requireAllowedExtension: false });
-    if (!validation.ok) {
-      const error = new Error(validation.error || 'Invalid file path');
-      error.status = 400;
-      throw error;
-    }
+    const file = historyPath(relativePath);
     const hash = await resolveRevision(projectId, revision);
+    let bytes;
     try {
-      return await runGit(projectId, ['show', `${hash}:${validation.path}`], { maxBuffer: 4 * 1024 * 1024 });
+      bytes = await runGit(projectId, ['show', `${hash}:${file}`], { maxBuffer: 4 * 1024 * 1024, encoding: 'buffer' });
     } catch {
       const error = new Error('File does not exist in this version');
       error.status = 404;
       throw error;
     }
+    // As for the file on disk: shown as text only when it is text.
+    const unreadable = unreadableText(bytes);
+    if (unreadable) throw Object.assign(new Error(unreadable.message), { status: 415, code: unreadable.code });
+    return bytes.toString('utf8');
   });
 }
 
@@ -534,15 +573,7 @@ export function getRevisionDiff(projectId, revision, relativePath = null) {
     await ensureRepositoryInternal(projectId);
     const hash = await resolveRevision(projectId, revision);
     const args = ['diff', '--no-ext-diff', '--unified=3', hash, 'HEAD'];
-    if (relativePath) {
-      const validation = validateRelativePath(relativePath, { kind: 'file', requireAllowedExtension: false });
-      if (!validation.ok) {
-        const error = new Error(validation.error || 'Invalid file path');
-        error.status = 400;
-        throw error;
-      }
-      args.push('--', validation.path);
-    }
+    if (relativePath) args.push('--', literal(historyPath(relativePath)));
     const patch = await runGit(projectId, args, { maxBuffer: 2 * 1024 * 1024 });
     return { patch: patch.slice(0, 512 * 1024), truncated: patch.length > 512 * 1024 };
   });
@@ -558,6 +589,43 @@ export function createRevisionArchive(projectId, revision) {
   });
 }
 
+/**
+ * The tree a whole-project restore writes. Older TexOwl recorded a folder
+ * that is a Git repository of its own as one link to a commit of that
+ * repository, not as files. Such a version says nothing about the folder's
+ * files, so restoring it leaves them as they are now; taken literally, it
+ * would delete them all. Returns `hash` itself when it has no such link.
+ */
+async function treeKeepingRepositoryFolders(projectId, hash) {
+  const entries = (await runGit(projectId, ['ls-tree', '-r', '-z', hash], { workTree: false })).split('\0');
+  const linked = entries
+    .filter((entry) => entry.startsWith('160000 '))
+    .map((entry) => entry.slice(entry.indexOf('\t') + 1));
+  if (!linked.length) return hash;
+
+  const index = path.join(repositoryPath(projectId), `restore-index-${process.pid}`);
+  // An index of its own: nothing in the project folder or the real index is
+  // touched here (Git still wants to know the work tree for these commands).
+  const scratch = { env: { GIT_INDEX_FILE: index } };
+  try {
+    await runGit(projectId, ['read-tree', hash], scratch);
+    for (const folder of linked) {
+      await runGit(projectId, ['update-index', '--force-remove', '--', folder], scratch);
+      let now = null; // the folder's files as the safety checkpoint just recorded them
+      try {
+        const object = (await runGit(projectId, ['rev-parse', '--verify', '-q', `HEAD:${folder}`], { workTree: false })).trim();
+        const kind = (await runGit(projectId, ['cat-file', '-t', object], { workTree: false })).trim();
+        if (kind === 'tree') now = object;
+      } catch { /* no such folder now: nothing to keep */ }
+      if (now) await runGit(projectId, ['read-tree', `--prefix=${folder}/`, now], scratch);
+    }
+    return (await runGit(projectId, ['write-tree'], scratch)).trim();
+  } finally {
+    fs.rmSync(index, { force: true });
+    fs.rmSync(`${index}.lock`, { force: true });
+  }
+}
+
 export function restoreProjectRevision(projectId, revision, relativePath = null) {
   return enqueue(projectId, async () => {
     await ensureRepositoryInternal(projectId);
@@ -570,16 +638,11 @@ export function restoreProjectRevision(projectId, revision, relativePath = null)
     });
 
     if (relativePath) {
-      const validation = validateRelativePath(relativePath, { kind: 'file', requireAllowedExtension: false });
-      if (!validation.ok) {
-        const error = new Error(validation.error || 'Invalid file path');
-        error.status = 400;
-        throw error;
-      }
-      const link = linkChecker(projectPath(projectId))(validation.path);
+      const file = historyPath(relativePath);
+      const link = linkChecker(projectPath(projectId))(file);
       if (link) throw linkedPathError(link);
       try {
-        await runGit(projectId, ['checkout', hash, '--', validation.path]);
+        await runGit(projectId, ['checkout', hash, '--', literal(file)]);
       } catch {
         const error = new Error('That file does not exist in the selected version');
         error.status = 404;
@@ -593,7 +656,7 @@ export function restoreProjectRevision(projectId, revision, relativePath = null)
         const link = file && isLinked(file);
         if (link) throw linkedPathError(link);
       }
-      await runGit(projectId, ['read-tree', '--reset', '-u', hash]);
+      await runGit(projectId, ['read-tree', '--reset', '-u', await treeKeepingRepositoryFolders(projectId, hash)]);
     }
 
     const restoredRevision = await checkpointInternal(projectId, {
@@ -679,6 +742,7 @@ export async function removeProjectHistory(projectId) {
   generations.delete(projectId);
   await enqueue(projectId, async () => {
     fs.rmSync(repositoryPath(projectId), { recursive: true, force: true });
+    fs.rmSync(publishRepositoryPath(projectId), { recursive: true, force: true });
     const store = getObjectStore();
     await Promise.all([
       store.deleteObject(`repositories/${projectId}/latest.bundle`),

@@ -10,7 +10,10 @@ import { logger } from '../utils/logger.js';
  * details out of the reply.
  */
 // Machine-readable codes the page reacts to.
-const PUBLIC_CODES = new Set(['HISTORY_UNAVAILABLE', 'GITHUB_NOT_CONFIGURED', 'GITHUB_SIGNED_OUT']);
+const PUBLIC_CODES = new Set([
+  'HISTORY_UNAVAILABLE', 'NOT_UTF8', 'NOT_TEXT',
+  'GITHUB_NOT_CONFIGURED', 'GITHUB_SIGNED_OUT', 'GITHUB_NOT_LINKED', 'GITHUB_OWN_REPOSITORY', 'GITHUB_REMOTE_CHANGED',
+]);
 
 export function errorHandler(err, req, res, _next) {
   logger.error(`[${req.method} ${req.path}] ${err.message}`);
@@ -21,9 +24,12 @@ export function errorHandler(err, req, res, _next) {
   }
   const explicit = err.status || err.statusCode;
   const status = explicit || 500;
+  // A program TexOwl ran (Git, SyncTeX) failed: its message is the command
+  // line with the folders of this computer, which no reply should carry.
+  const internal = !explicit && (process.env.NODE_ENV === 'production' || err.cmd !== undefined);
   res.status(status).json({
     error: err.name || 'InternalError',
-    message: process.env.NODE_ENV === 'production' && !explicit ? 'Something went wrong' : err.message,
+    message: internal ? 'Something went wrong' : err.message,
     ...(PUBLIC_CODES.has(err.code) ? { code: err.code } : {}),
   });
 }

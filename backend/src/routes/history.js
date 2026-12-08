@@ -5,7 +5,7 @@ import { v4 as uuidv4 } from 'uuid';
 import db from '../db/database.js';
 import { projectPath } from '../config/paths.js';
 import { validateProject } from '../middleware/validateProject.js';
-import { TEXT_EXTENSIONS, validateRelativePath } from '../security/filePolicy.js';
+import { TEXT_EXTENSIONS, validateExistingPath } from '../security/filePolicy.js';
 import {
   backupProjectRepository,
   checkpointProject,
@@ -98,7 +98,7 @@ router.post('/backup', asyncRoute(async (req, res) => {
 
 router.get('/:revision/file', asyncRoute(async (req, res) => {
   const relativePath = String(req.query.path || '');
-  const validation = validateRelativePath(relativePath, { kind: 'file', requireAllowedExtension: false });
+  const validation = validateExistingPath(relativePath);
   if (!validation.ok || !TEXT_EXTENSIONS.has(validation.extension)) {
     return res.status(400).json({ error: true, message: 'Only historical text files can be opened in the editor.' });
   }

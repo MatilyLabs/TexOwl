@@ -1,11 +1,11 @@
 import fs from 'fs';
 import path from 'path';
 import db from '../db/database.js';
-import { resolveInProject, isSafeProjectId } from '../config/paths.js';
+import { blockedByFile, resolveInProject, isSafeProjectId } from '../config/paths.js';
 import {
   TEXT_EXTENSIONS,
   checkProjectCapacity,
-  validateRelativePath,
+  validateSavePath,
   validateTextContent,
 } from '../security/filePolicy.js';
 import {
@@ -13,7 +13,7 @@ import {
   scheduleProjectCheckpoint,
 } from '../services/historyService.js';
 import {
-  checkSaveConflict, recordSave, keepLineEndings, isNotUtf8File, NOT_UTF8_MESSAGE,
+  checkSaveConflict, recordSave, keepLineEndings, unreadableTextFile,
 } from '../services/fileVersions.js';
 import { PROJECT_FOLDER_MISSING, projectFolderExists } from '../middleware/validateProject.js';
 import { describeWriteError, writeFileAtomic } from '../utils/atomicWrite.js';
@@ -47,7 +47,7 @@ export function handleAutoSave(data, ws) {
     });
   }
 
-  const validation = validateRelativePath(filePath, { kind: 'file' });
+  const validation = validateSavePath(projectId, filePath);
   if (!validation.ok || !TEXT_EXTENSIONS.has(validation.extension)) {
     return reply({ type: 'error', message: validation.error || 'Only editable text files can be saved.' });
   }
@@ -58,7 +58,11 @@ export function handleAutoSave(data, ws) {
   if (!absolutePath) return reply({ type: 'error', message: 'Invalid path' });
 
   try {
-    if (isNotUtf8File(absolutePath)) return reply({ type: 'error', message: NOT_UTF8_MESSAGE });
+    if (blockedByFile(projectId, absolutePath)) {
+      return reply({ type: 'error', message: 'A file has the name of a folder in this path, so nothing can be put there.' });
+    }
+    const unreadable = unreadableTextFile(absolutePath);
+    if (unreadable) return reply({ type: 'error', message: unreadable.message });
     const text = keepLineEndings(absolutePath, content);
     const conflict = checkSaveConflict(absolutePath, { ...data, content: text });
     if (conflict) {

@@ -41,8 +41,9 @@ const REFERENCE = new Set([
 ]);
 // Their argument is a URL or a path: % is an ordinary character there.
 const URL_LIKE = new Set(['url', 'href', 'path', 'nolinkurl']);
-// \verb|...| and \lstinline|...|: literal text between two delimiters.
-const INLINE_VERBATIM = new Set(['verb', 'lstinline']);
+// \verb|...|, \lstinline|...|, \mintinline{python}|...|, \url|...| and
+// \path|...|: literal text between two delimiters.
+const INLINE_VERBATIM = new Set(['verb', 'lstinline', 'mintinline', 'url', 'path']);
 const MATH_ENV = /^(equation|align|alignat|gather|multline|flalign|eqnarray|displaymath|math|split)\*?$/;
 
 export function startLatex() {
@@ -55,25 +56,42 @@ export function startLatex() {
     argText: '',
     argEnv: null,    // the \begin or \end this group belongs to
     literal: false,  // the next (or current) colored {group} is a URL: % is text
-    verbatim: null,  // 'verb' | 'lstinline' right after that command
+    verbatim: null,  // the name of an INLINE_VERBATIM command, right after it
     option: false,   // inside [ ... ]
   };
 }
 
 export function latexToken(stream, state) {
-  // Right after \verb or \lstinline: the text up to the closing delimiter
-  // is literal (a % in it starts no comment, a { opens nothing).
+  // Right after \verb, \lstinline and the like: the text up to the closing
+  // delimiter is literal (a % in it starts no comment, a { opens nothing).
   if (state.verbatim) {
     const command = state.verbatim;
     state.verbatim = null;
     if (!stream.sol()) {
-      if (command === 'lstinline') stream.match(/^\[[^\]]*\]/);
+      const urlLike = URL_LIKE.has(command);
+      if (command === 'lstinline' || command === 'mintinline') stream.match(/^\[[^\]]*\]/);
+      if (command === 'mintinline') stream.match(/^\{[^{}]*\}/); // the language
       const delimiter = stream.peek();
-      const braces = command === 'lstinline' && delimiter === '{';
-      if (delimiter && !/[\sA-Za-z]/.test(delimiter) && !braces) {
+      // \url{...} is coloured as an argument below. \path is also a TikZ
+      // command, which is never followed directly by a delimiter allowed here.
+      if (delimiter && !(urlLike ? /[\sA-Za-z{[(<;\\]/ : /[\sA-Za-z]/).test(delimiter)) {
         stream.next();
-        if (stream.skipTo(delimiter)) stream.next();
-        else stream.skipToEnd();
+        if (command === 'mintinline' && delimiter === '{') {
+          // minted reads up to the matching brace.
+          let depth = 1;
+          while (depth > 0 && !stream.eol()) {
+            const next = stream.next();
+            if (next === '{') depth += 1;
+            else if (next === '}') depth -= 1;
+          }
+        } else {
+          // listings ends \lstinline{...} at the first "}".
+          const closing = command === 'lstinline' && delimiter === '{' ? '}' : delimiter;
+          if (stream.skipTo(closing)) stream.next();
+          else stream.skipToEnd();
+        }
+        state.pending = null;
+        state.literal = false;
         return 'texVerbatim';
       }
       if (stream.pos > stream.start) return 'texOption';

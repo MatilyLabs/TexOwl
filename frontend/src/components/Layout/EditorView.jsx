@@ -13,6 +13,8 @@ import { editorClientId, projectFileUrl } from '../../services/files.js';
 import { createSaveTracker, createUnsavedStorage } from '../../services/saveTracker.js';
 import { Menu, FileCode, Search, History, Settings, X } from 'lucide-react';
 import ProjectSettingsModal from '../Projects/ProjectSettingsModal.jsx';
+import GithubPushDialog from '../Github/GithubPushDialog.jsx';
+import { GITHUB_PUSH_EVENT } from '../../services/github.js';
 import { useSettingsStore } from '../../store/settingsStore.js';
 import { useDialog } from '../Common/DialogProvider.jsx';
 import HistoryPanel from '../History/HistoryPanel.jsx';
@@ -51,6 +53,7 @@ export default function EditorView() {
   const [project, setProject] = useState(null);
   const [projectLoadError, setProjectLoadError] = useState(null);
   const [showProjectSettings, setShowProjectSettings] = useState(false);
+  const [showGithubPush, setShowGithubPush] = useState(false);
   const [openTabs, setOpenTabs] = useState([]);
   const { autoCompile } = useSettingsStore();
   const [activeFile, setActiveFile] = useState('main.tex');
@@ -210,6 +213,10 @@ export default function EditorView() {
       } catch (error) {
         // No such file (or a folder has its name now).
         if (error.response && [400, 404].includes(error.response.status)) return { found: false };
+        // There, but no longer text TexOwl can read.
+        if (error.response?.status === 415) {
+          return { found: true, unreadable: true, message: error.response.data?.message };
+        }
         throw error; // the server is not reachable
       }
     };
@@ -606,7 +613,34 @@ export default function EditorView() {
   // program (or was deleted), or an edit kept by an earlier window no longer
   // fits the file. Ask which version to keep. The answer needs a click
   // (requireChoice): a key pressed while typing must not decide it.
-  const answerConflict = async (tracker, { path, reason, restored }) => {
+  const answerConflict = async (tracker, { path, reason, restored, message }) => {
+    if (reason === 'refused') {
+      // Kept text that can never be written to its file. The clipboard is
+      // the one way out that needs nothing from the file or the server.
+      const copy = await dialog.confirm({
+        title: `Unsaved edit of ${path} cannot be saved`,
+        message: `TexOwl kept an edit of this file that was never saved, and it cannot be saved to the file now. ${message || ''} `
+          + 'Copy your edit to the clipboard to keep it (paste it into a new file), or discard it.',
+        confirmLabel: 'Copy my edit',
+        cancelLabel: 'Discard my edit',
+        tone: 'warning',
+        requireChoice: true,
+      });
+      if (copy) {
+        try {
+          await navigator.clipboard.writeText(tracker.pendingText(path) ?? '');
+        } catch {
+          // Still kept: the question comes again.
+          await dialog.alert({ title: 'Could not copy', message: 'TexOwl could not put your edit on the clipboard. It is still kept.', tone: 'danger' });
+          return;
+        }
+      }
+      await tracker.resolveConflict(path, 'theirs');
+      if (trackerRef.current === tracker && path === activeFileRef.current) {
+        setProjectContentVersion((version) => version + 1); // show the file as it is
+      }
+      return;
+    }
     const deleted = reason === 'deleted';
     let dropMine;
     if (restored) {
@@ -641,7 +675,7 @@ export default function EditorView() {
       if (trackerRef.current !== tracker) return; // another project is open by now
       if (deleted) {
         handleFileDeleted(path, false);
-        setProjectContentVersion((version) => version + 1); // refresh the tree
+        setTreeVersion((version) => version + 1); // the file is gone from the tree
       } else if (path === activeFileRef.current) {
         setProjectContentVersion((version) => version + 1); // reload the file
       }
@@ -650,7 +684,9 @@ export default function EditorView() {
     const outcome = await tracker.resolveConflict(path, 'mine');
     if (trackerRef.current !== tracker) return;
     if (outcome?.type === 'saved') {
-      if (deleted) setProjectContentVersion((version) => version + 1); // the file is back in the tree
+      // The file is back in the tree; whatever else changed outside TexOwl
+      // (a renamed file is a deleted one plus a new one) shows up as well.
+      if (deleted) setTreeVersion((version) => version + 1);
     } else if (outcome?.type === 'failed' && !outcome.refused) {
       // Kept and retried until it lands.
       await dialog.alert({ title: 'Document not saved', message: outcome.message || 'TexOwl could not save the file.', tone: 'danger' });
@@ -817,6 +853,7 @@ export default function EditorView() {
     const toggleSidebar = () => setIsSidebarOpen((current) => !current);
     const searchEditor = () => editorApiRef.current?.runCommand('search');
     const openProjectSettings = () => setShowProjectSettings(true);
+    const openGithubPush = () => setShowGithubPush(true);
     const compileFromMenu = (event) => headerCompileRef.current?.(event.detail || {});
     const compileShortcut = (event) => {
       // While a dialog is open (rename, new file, project settings...) the
@@ -837,6 +874,7 @@ export default function EditorView() {
     window.addEventListener('texowl:toggle-sidebar', toggleSidebar);
     window.addEventListener('texowl:search-editor', searchEditor);
     window.addEventListener('texowl:project-settings', openProjectSettings);
+    window.addEventListener(GITHUB_PUSH_EVENT, openGithubPush);
     window.addEventListener('texowl:compile', compileFromMenu);
     // Files changed on disk by TexOwl itself (cloud sync import): reload them
     const filesChanged = () => {
@@ -850,6 +888,7 @@ export default function EditorView() {
       window.removeEventListener('texowl:toggle-sidebar', toggleSidebar);
       window.removeEventListener('texowl:search-editor', searchEditor);
       window.removeEventListener('texowl:project-settings', openProjectSettings);
+      window.removeEventListener(GITHUB_PUSH_EVENT, openGithubPush);
       window.removeEventListener('texowl:compile', compileFromMenu);
       window.removeEventListener('texowl:project-files-changed', filesChanged);
       window.removeEventListener('keydown', compileShortcut);
@@ -947,14 +986,31 @@ export default function EditorView() {
   // Apply a pending jump once the newly opened file's content is in (and
   // the editor is on screen).
   const pendingJumpLine = useRef(null);
+  const pendingJumpChar = useRef(null);
   useEffect(() => {
-    if (pendingJumpLine.current != null && !loading && workspaceMode !== 'pdf') {
+    if (loading || workspaceMode === 'pdf') return;
+    if (pendingJumpLine.current != null) {
       const line = pendingJumpLine.current;
       pendingJumpLine.current = null;
       // next tick: let CodeMirror receive the new doc first
       setTimeout(() => editorApiRef.current?.scrollToLine(line), 50);
+    } else if (pendingJumpChar.current != null) {
+      const position = pendingJumpChar.current;
+      pendingJumpChar.current = null;
+      setTimeout(() => editorApiRef.current?.scrollToChar(position), 50);
     }
   }, [loading, content, workspaceMode]);
+
+  // A heading clicked in the Structure tab. With only the PDF on screen the
+  // editor comes back first, as for a click in the log.
+  const showSourcePosition = (position) => {
+    if (workspaceMode === 'pdf') {
+      pendingJumpChar.current = position;
+      setWorkspaceMode('split');
+    } else {
+      editorApiRef.current?.scrollToChar(position);
+    }
+  };
 
   // --- SyncTeX forward search: cursor line -> PDF position (Ctrl+Alt+J) ---
   const handleSyncView = async () => {
@@ -972,14 +1028,19 @@ export default function EditorView() {
       if (err.response?.status !== 404) console.error('SyncTeX view failed', err);
     }
   };
-  const handleSyncViewRef = useRef(handleSyncView);
-  handleSyncViewRef.current = handleSyncView;
+  // After a "current part" or draft compile the preview is another
+  // document than the one SyncTeX knows: no jump, from the button, the
+  // editor's menu or the shortcut alike.
+  const jumpToPdf = compiledScope || compiledDraft ? null : handleSyncView;
+  const jumpToPdfRef = useRef(jumpToPdf);
+  jumpToPdfRef.current = jumpToPdf;
 
   useEffect(() => {
     const onKey = (e) => {
       if (e.ctrlKey && e.altKey && (e.key === 'j' || e.key === 'J')) {
+        if (document.querySelector('[role=dialog]')) return; // not behind a dialog
         e.preventDefault();
-        handleSyncViewRef.current();
+        jumpToPdfRef.current?.();
       }
     };
     window.addEventListener('keydown', onKey);
@@ -1085,7 +1146,7 @@ export default function EditorView() {
                  activeFile={activeFile}
                  onSelectFile={openFile}
                  content={content}
-                 onJumpToChar={(charPos) => editorApiRef.current?.scrollToChar(charPos)}
+                 onJumpToChar={showSourcePosition}
                  mainFile={project?.main_file}
                  onSetMainFile={handleSetMainFile}
                  onFileRenamed={handleFileRenamed}
@@ -1109,7 +1170,7 @@ export default function EditorView() {
           onCompileScope={(scope, options = {}) => handleCompile({ scope: scope.id, ...options })}
           onCompileClean={() => handleCompile({ clean: true })}
           onSave={handleSave}
-          onJumpToPdf={compiledScope || compiledDraft ? null : handleSyncView}
+          onJumpToPdf={jumpToPdf}
           onEditorCommand={(command) => editorApiRef.current?.runCommand(command)}
           lastSaved={lastSaved}
           saveProblem={saveProblem}
@@ -1283,7 +1344,7 @@ export default function EditorView() {
                          value={content}
                          loadKey={loadKey}
                          onChange={handleContentChange}
-                         onJumpToPdf={handleSyncView}
+                         onJumpToPdf={jumpToPdf}
                          completionIndex={completionIndex}
                          activeFile={activeFile}
                          ref={editorApiRef}
@@ -1326,6 +1387,14 @@ export default function EditorView() {
           project={project}
           onClose={() => setShowProjectSettings(false)}
           onSaved={(proj) => setProject(proj)}
+        />
+      )}
+      {showGithubPush && (
+        <GithubPushDialog
+          projectId={id}
+          projectName={project?.name}
+          beforePush={flushBeforeFileChange}
+          onClose={() => setShowGithubPush(false)}
         />
       )}
     </div>

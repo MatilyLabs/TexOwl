@@ -162,6 +162,16 @@ body {
 .split-handle.dragging {
   background: rgb(var(--accent));
 }
+/* The same handle lying flat: the top edge of the compilation log. */
+.split-handle-row {
+  width: auto;
+  height: 5px;
+  cursor: row-resize;
+}
+.split-handle:focus-visible {
+  outline: none;
+  background: rgb(var(--accent));
+}
 
 /* Links in the compiled PDF (see PdfViewer). */
 .pdf-link {

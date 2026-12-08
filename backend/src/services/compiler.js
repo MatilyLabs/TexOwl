@@ -432,7 +432,7 @@ function seedScopedAuxiliaryFiles(projectId, outDir, scope) {
   const selectedAux = scope.replace(/\.tex$/i, '.aux').toLowerCase();
   const visit = (directory, relative = '') => {
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-      if (!relative && (entry.name === 'draft' || entry.name === 'scopes')) continue;
+      if (!relative && (entry.name === 'draft' || entry.name === 'scopes' || entry.name === SAVED_BUILD_DIR)) continue;
       const source = path.join(directory, entry.name);
       const nextRelative = relative ? path.join(relative, entry.name) : entry.name;
       if (entry.isDirectory()) {
@@ -566,6 +566,125 @@ export function sourcesGoneSinceLastBuild(fdbPath, srcDir) {
     if (!fs.existsSync(absolute)) return true;
   }
   return false;
+}
+
+// ---------------------------------------------------------------------------
+// Killed runs. An engine that is killed (Stop button, timeout, the server
+// closing) leaves the files it was writing empty or cut short: the .aux,
+// .out and .toc, the PDF. The next run reads them: BibTeX fails on the empty
+// .aux, latexmk stops there, and so does every later compile until a Clean.
+//
+// So each run first copies its build folder aside. A run that ends by itself
+// removes the copy; after a kill the copy is put back, which also keeps the
+// last finished PDF. A copy that is still there when a run starts means the
+// last run never ended, and is put back first.
+// ---------------------------------------------------------------------------
+const SAVED_BUILD_DIR = '.texowl-before-run';
+const SAVED_BUILD_READY = 'ready'; // written last: the copy is complete
+// Folders of the main build folder that are builds or caches of their own.
+const OWN_BUILD_DIRS = new Set(['draft', 'scopes', 'eps-cache']);
+// Files a run that ended by itself never leaves empty.
+const NEVER_EMPTY_SUFFIXES = ['.aux', '.pdf', '.xdv', '.fdb_latexmk'];
+
+/** Relative paths of the files of one build folder. */
+function listBuildFiles(dir, isMainBuild, rel = '', depth = 0, found = []) {
+  if (depth > 12) return found;
+  let entries;
+  try { entries = fs.readdirSync(path.join(dir, rel), { withFileTypes: true }); } catch { return found; }
+  for (const entry of entries) {
+    if (!rel && (entry.name === SAVED_BUILD_DIR || (isMainBuild && OWN_BUILD_DIRS.has(entry.name)))) continue;
+    const child = path.join(rel, entry.name);
+    if (entry.isDirectory()) listBuildFiles(dir, isMainBuild, child, depth + 1, found);
+    else if (entry.isFile()) found.push(child);
+  }
+  return found;
+}
+
+function discardSavedBuild(outDir) {
+  const saved = path.join(outDir, SAVED_BUILD_DIR);
+  try {
+    // The mark goes first: a copy that is half removed is never put back.
+    fs.rmSync(path.join(saved, SAVED_BUILD_READY), { force: true });
+    fs.rmSync(saved, { recursive: true, force: true });
+  } catch {
+    // The next run removes what is left: it has no mark. (If the mark itself
+    // stayed, the copy is whole; it is put back and the run compiles again.)
+  }
+}
+
+function saveBuild(outDir, isMainBuild) {
+  const saved = path.join(outDir, SAVED_BUILD_DIR);
+  const files = path.join(saved, 'files');
+  try {
+    fs.rmSync(saved, { recursive: true, force: true }); // never mix in an older copy
+    fs.mkdirSync(files, { recursive: true });
+    for (const rel of listBuildFiles(outDir, isMainBuild)) {
+      if (path.dirname(rel) !== '.') fs.mkdirSync(path.dirname(path.join(files, rel)), { recursive: true });
+      fs.copyFileSync(path.join(outDir, rel), path.join(files, rel));
+    }
+    fs.writeFileSync(path.join(saved, SAVED_BUILD_READY), '');
+  } catch {
+    // Without a copy the run is not protected, but it must still start.
+    discardSavedBuild(outDir);
+  }
+}
+
+/** One try at putting the saved copy back. False when a file is still in use. */
+function putBackSavedBuild(outDir, isMainBuild) {
+  const saved = path.join(outDir, SAVED_BUILD_DIR);
+  if (!fs.existsSync(saved)) return true;
+  if (!fs.existsSync(path.join(saved, SAVED_BUILD_READY))) {
+    discardSavedBuild(outDir); // never finished, so no run started on it
+    return true;
+  }
+  const files = path.join(saved, 'files');
+  const kept = new Set(listBuildFiles(files, false));
+  let complete = true;
+  // Files the killed run added have no finished content either.
+  for (const rel of listBuildFiles(outDir, isMainBuild)) {
+    if (kept.has(rel)) continue;
+    try { fs.rmSync(path.join(outDir, rel), { force: true }); } catch { complete = false; }
+  }
+  for (const rel of kept) {
+    try {
+      if (path.dirname(rel) !== '.') fs.mkdirSync(path.dirname(path.join(outDir, rel)), { recursive: true });
+      fs.copyFileSync(path.join(files, rel), path.join(outDir, rel));
+    } catch {
+      complete = false;
+    }
+  }
+  if (complete) discardSavedBuild(outDir);
+  return complete;
+}
+
+/**
+ * Put a build folder back as it was before the run that was killed. The
+ * engine must be gone by now; a file it still holds for a moment (Windows)
+ * is tried again. On false the copy stays, for the next run to try.
+ */
+async function restoreBuild(outDir, isMainBuild) {
+  for (let attempt = 0; ; attempt += 1) {
+    if (putBackSavedBuild(outDir, isMainBuild)) return true;
+    if (attempt >= 2) return false;
+    await new Promise((resolve) => setTimeout(resolve, 400));
+  }
+}
+
+/** Before a run: repair what a killed run left, then save the folder for this run. */
+async function protectBuild(outDir, isMainBuild, fileBase) {
+  if (!(await restoreBuild(outDir, isMainBuild))) return; // the good copy stays the saved one
+  // A folder damaged before these copies existed has nothing to put back.
+  // Its sign is an empty .aux or PDF; such a build starts again from nothing.
+  const cutShort = NEVER_EMPTY_SUFFIXES.some((suffix) => {
+    const stat = fs.statSync(path.join(outDir, `${fileBase}${suffix}`), { throwIfNoEntry: false });
+    return Boolean(stat?.isFile()) && stat.size === 0;
+  });
+  if (cutShort) {
+    for (const rel of listBuildFiles(outDir, isMainBuild)) {
+      try { fs.rmSync(path.join(outDir, rel), { force: true }); } catch { /* reported by the run itself */ }
+    }
+  }
+  saveBuild(outDir, isMainBuild);
 }
 
 // Builds whose last run had a bibliography error: the next run uses -f.
@@ -774,6 +893,10 @@ async function doCompile(projectId, file, compiler, { draft = false, scope = nul
   // but never creates that folder: without it the build stops with
   // "I can't write on file chapters/intro.aux". Mirror the source folders.
   mirrorSourceFolders(srcDir, outDir);
+  // Undo what a killed run left in this folder, and keep a copy of the
+  // folder in case this run is killed (see "Killed runs" above).
+  const isMainBuild = !draft && !selectedScope;
+  await protectBuild(outDir, isMainBuild, jobBase(file));
   // Draft builds draw image boxes and XeLaTeX reads EPS itself (via
   // xdvipdfmx), so only pdfLaTeX/LuaLaTeX full builds need the EPS cache.
   let epsCacheDir = null;
@@ -824,8 +947,21 @@ async function doCompile(projectId, file, compiler, { draft = false, scope = nul
   let usedLatexmk = false;
   if (draft) {
     const invocation = getDraftCompilerInvocation({ compiler, fileBase, outDir, compileTarget, srcDir });
+    const draftLog = path.join(outDir, `${fileBase}.log`);
+    const logStamp = () => fs.statSync(draftLog, { throwIfNoEntry: false })?.mtimeMs ?? 0;
+    const logBefore = logStamp();
     try {
       result = await runCompiler(invocation.command, invocation.args, invocation.cwd, projectId, sourceSearchEnv);
+      // texify (Windows) runs BibTeX before the engine and gives up when
+      // BibTeX reports an error: a bibliography with no citation yet, as in
+      // the article template, or a mistake in the .bib. The engine then never
+      // ran, and the log and PDF in the folder are those of the last draft,
+      // which used to be shown as the result of this one. The draft is
+      // typeset by the engine itself instead.
+      if (invocation.fallback && !result.cancelled && !result.timedOut && !stoppedProjects.has(projectId)
+        && logStamp() === logBefore) {
+        result = await runCompiler(invocation.fallback.command, invocation.fallback.args, srcDir, projectId, sourceSearchEnv);
+      }
     } catch (err) {
       if (err.code === 'ENOENT' && invocation.fallback) {
         try {
@@ -925,20 +1061,29 @@ async function doCompile(projectId, file, compiler, { draft = false, scope = nul
     }
   }
 
-  // Stopped with the Stop button: the half-written build is not reported.
-  if (result?.cancelled || stoppedProjects.has(projectId)) {
-    return { success: false, cancelled: true, log: 'Compile stopped.', parsedLog: [] };
-  }
-
+  const stopped = result?.cancelled || stoppedProjects.has(projectId);
   let logContent = result.output;
-  if (fs.existsSync(logPath)) {
+  if (!stopped && fs.existsSync(logPath)) {
+    // Read before the folder is put back: after a timeout this log shows
+    // where the run hung.
     try { logContent = fs.readFileSync(logPath, 'utf-8'); } catch { /* keep stdout */ }
   }
 
-  if (result.timedOut) {
-    // The orphan sweep (PowerShell) runs asynchronously; wait it out so a
-    // follow-up compile of this project isn't caught by the UUID match.
-    await new Promise((r) => setTimeout(r, 2500));
+  if (stopped || result.timedOut) {
+    // The engine was killed, so the files it was writing are empty or cut
+    // short. The folder goes back to what it was before this compile: the
+    // next compile then runs as usual and the last finished PDF stays.
+    // The kill sweep (PowerShell) runs asynchronously and the engine holds
+    // its files until it is gone, so wait it out first.
+    await waitForKills(projectId);
+    await restoreBuild(outDir, isMainBuild);
+  } else {
+    discardSavedBuild(outDir);
+  }
+
+  // Stopped with the Stop button: the half-written build is not reported.
+  if (stopped) {
+    return { success: false, cancelled: true, log: 'Compile stopped.', parsedLog: [] };
   }
 
   const parsedLog = parseLatexLog(logContent, { rootDirs: [srcDir, outDir] });

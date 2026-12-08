@@ -68,9 +68,20 @@ export const NOT_UTF8_MESSAGE = 'This file is not saved as UTF-8 (it may be Lati
   + 'show or edit it without damaging its accented letters. It still compiles as it is. To edit it here, save it as UTF-8 '
   + 'in another editor first.';
 
-/** True when the file exists and its bytes are not valid UTF-8. */
-export function isNotUtf8File(absolutePath) {
-  try { return !isUtf8(fs.readFileSync(absolutePath)); } catch { return false; }
+export const NOT_TEXT_MESSAGE = 'This file contains data that is not text (null bytes), so TexOwl cannot show or edit '
+  + 'it. It is left exactly as it is.';
+
+/** Why these bytes cannot be shown and edited as text, or null: { code, message }. */
+export function unreadableText(bytes) {
+  if (!isUtf8(bytes)) return { code: 'NOT_UTF8', message: NOT_UTF8_MESSAGE };
+  // The editor could show it, but no save of it would be accepted.
+  if (bytes.includes(0)) return { code: 'NOT_TEXT', message: NOT_TEXT_MESSAGE };
+  return null;
+}
+
+/** The same for a file; null when it is fine or not there. */
+export function unreadableTextFile(absolutePath) {
+  try { return unreadableText(fs.readFileSync(absolutePath)); } catch { return null; }
 }
 
 /**

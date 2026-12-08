@@ -18,17 +18,28 @@ function shownPage(query) {
   return { rotation, width, height };
 }
 
+// Query values are read strictly: "12abc", "abc" or a repeated value is a
+// mistake to answer, not something to pass on to the synctex tool.
+const WHOLE = /^\d{1,9}$/;
+const DECIMAL = /^[+-]?(\d+\.?\d*|\.\d+)(e[+-]?\d+)?$/i;
+const wholeNumber = (value) => (typeof value === 'string' && WHOLE.test(value) ? Number(value) : NaN);
+const decimalNumber = (value) => {
+  const number = typeof value === 'string' && DECIMAL.test(value) ? Number(value) : NaN;
+  return Number.isFinite(number) ? number : NaN;
+};
+const badRequest = (res, message) => res.status(400).json({ error: true, message });
+
 /**
  * GET /api/projects/:id/synctex/edit?page=1&x=300&y=100[&rotation=90&pw=612&ph=792]
  * PDF position (points, top-left origin) → source file + line.
  */
 router.get('/edit', validateProject, async (req, res, next) => {
-  const page = parseInt(req.query.page, 10);
-  const x = parseFloat(req.query.x);
-  const y = parseFloat(req.query.y);
+  const page = wholeNumber(req.query.page);
+  const x = decimalNumber(req.query.x);
+  const y = decimalNumber(req.query.y);
 
-  if (!page || Number.isNaN(x) || Number.isNaN(y)) {
-    return res.status(400).json({ error: true, message: 'page, x, y are required numbers' });
+  if (!(page >= 1) || Number.isNaN(x) || Number.isNaN(y)) {
+    return badRequest(res, 'page, x, y are required numbers');
   }
 
   try {
@@ -41,17 +52,20 @@ router.get('/edit', validateProject, async (req, res, next) => {
 });
 
 /**
- * GET /api/projects/:id/synctex/view?file=main.tex&line=12[&rotation=90&pw=612&ph=792]
+ * GET /api/projects/:id/synctex/view?file=main.tex&line=12[&column=1][&rotation=90&pw=612&ph=792]
  * Source location → PDF page + position (points, top-left origin).
  */
 router.get('/view', validateProject, async (req, res, next) => {
   const { file } = req.query;
-  const line = parseInt(req.query.line, 10);
-  const column = parseInt(req.query.column || '1', 10);
-
-  if (!file || !line) {
-    return res.status(400).json({ error: true, message: 'file and line are required' });
+  if (!file || req.query.line === undefined || req.query.line === '') {
+    return badRequest(res, 'file and line are required');
   }
+  if (typeof file !== 'string') return badRequest(res, 'file must be one file path');
+  const line = wholeNumber(req.query.line);
+  if (!(line >= 1)) return badRequest(res, 'line must be a whole number, 1 or more');
+  // Left out or empty: the start of the line. 0 tells SyncTeX the same.
+  const column = req.query.column === undefined || req.query.column === '' ? 1 : wholeNumber(req.query.column);
+  if (Number.isNaN(column)) return badRequest(res, 'column must be a whole number');
 
   try {
     const result = await syncView(req.project.id, req.project.main_file || 'main.tex', file, line, column, shownPage(req.query));

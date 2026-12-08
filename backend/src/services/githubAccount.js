@@ -2,8 +2,8 @@
  * "Sign in with GitHub" for the desktop app (OAuth device flow).
  *
  * The user sees a short code, enters it at github.com/login/device, and
- * TexOwl receives a token it uses for private-repository imports. The token
- * never reaches the web page.
+ * TexOwl receives a token it uses for private-repository imports and for
+ * pushing projects to GitHub. The token never reaches the web page.
  *
  * Storage: the token is encrypted (AES-256-GCM) into DATA_DIR/github-account.json
  * with a key the desktop shell keeps in the OS keychain (Windows Credential
@@ -25,7 +25,8 @@ const VAULT_KEY = /^[0-9a-f]{64}$/i.test(VAULT_HEX) ? Buffer.from(VAULT_HEX, 'he
 
 // Read lazily: .env (dotenv) is loaded after the modules are imported.
 const clientId = () => process.env.TEXOWL_GITHUB_CLIENT_ID ?? GITHUB_CLIENT_ID ?? '';
-// "repo" is the only OAuth scope that can read private repositories.
+// "repo" is the only OAuth scope that can read private repositories; it is
+// also the one that allows creating a repository and pushing to it.
 const SCOPE = 'repo';
 const ACCOUNT_FILE = () => path.join(dataDir, 'github-account.json');
 const VERIFY_EVERY_MS = 10 * 60 * 1000;
@@ -123,7 +124,9 @@ async function githubApi(pathname, token) {
   return res.json();
 }
 
-const publicUser = (u) => ({ login: u.login, name: u.name || null, avatarUrl: u.avatar_url || null, htmlUrl: u.html_url || null });
+const publicUser = (u) => ({
+  login: u.login, id: u.id || null, name: u.name || null, avatarUrl: u.avatar_url || null, htmlUrl: u.html_url || null,
+});
 
 // -------------------------------------------------------------------- API --
 
@@ -240,6 +243,46 @@ export function disconnect() {
 export function getToken() {
   load();
   return account?.token || null;
+}
+
+/** The signed-in account as the page may see it, or null. */
+export function signedInUser() {
+  load();
+  return account?.user || null;
+}
+
+/** Where GitHub's pages are (the fake GitHub in tests). */
+export const githubWeb = () => WEB;
+
+/**
+ * One call to GitHub's API as the signed-in user. Returns { ok, status, data }
+ * for the caller to judge; a sign-in GitHub no longer accepts is forgotten.
+ */
+export async function githubRequest(pathname, { method = 'GET', body } = {}) {
+  const token = getToken();
+  if (!token) throw fail(401, 'Connect your GitHub account first.', 'GITHUB_SIGNED_OUT');
+  let res;
+  try {
+    res = await fetch(`${API}${pathname}`, {
+      method,
+      headers: {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${token}`,
+        'User-Agent': UA,
+        'X-GitHub-Api-Version': '2022-11-28',
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      signal: AbortSignal.timeout(20000),
+    });
+  } catch {
+    throw fail(503, 'TexOwl could not reach GitHub. Check your internet connection.');
+  }
+  if (res.status === 401) {
+    disconnect();
+    throw fail(401, 'Your GitHub sign-in has expired or was revoked.', 'GITHUB_SIGNED_OUT');
+  }
+  return { ok: res.ok, status: res.status, data: await res.json().catch(() => null) };
 }
 
 /** The user's repositories, most recently pushed first. */
