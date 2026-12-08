@@ -32,8 +32,7 @@ const MAX_ARCHIVE_ENTRIES = 20000;
 // worth telling the user about. Anything else (scripts, licences, CI files)
 // is counted, not listed.
 const NOTABLE_EXTENSIONS = new Set([
-  '.ps', '.svg', '.gif', '.bmp', '.tif', '.tiff', '.pgf', '.tikz', '.pdf_tex',
-  '.csv', '.dat', '.tsv', '.asy', '.mp', '.lua', '.xmpdata', '.glo', '.gls', '.nlo',
+  '.ps', '.svg', '.gif', '.bmp', '.tif', '.tiff', '.asy', '.mp', '.glo', '.gls', '.nlo',
 ]);
 
 const fail = (status, message, extra = {}) => Object.assign(new Error(message), { status, ...extra });

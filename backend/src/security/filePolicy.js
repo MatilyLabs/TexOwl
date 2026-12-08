@@ -23,10 +23,17 @@ export const TEXT_EXTENSIONS = new Set([
   '.tex', '.bib', '.txt', '.md', '.sty', '.cls',
   '.bst', '.bbl', '.def', '.cfg', '.bbx', '.cbx', '.lbx',
   '.dtx', '.ins', '.ltx', '.fd', '.clo', '.ldf', '.ist',
+  // Inputs LaTeX reads at compile time: data for pgfplots/csvsimple/datatool,
+  // figures exported as TikZ/PGF code (matplotlib, Inkscape PDF+LaTeX), Lua
+  // for LuaLaTeX, and pdfx metadata. All plain text, editable like .tex.
+  '.csv', '.dat', '.tsv', '.tikz', '.pgf', '.pdf_tex', '.lua', '.xmpdata',
 ]);
 // .eps: PostScript figures common in older papers and journal templates;
 // LaTeX converts them to PDF at compile time (epstopdf, restricted shell escape).
-export const BINARY_EXTENSIONS = new Set(['.pdf', '.png', '.jpg', '.jpeg', '.webp', '.eps']);
+// .otf/.ttf: fonts loaded with fontspec (XeLaTeX/LuaLaTeX) from the project folder.
+export const BINARY_EXTENSIONS = new Set(['.pdf', '.png', '.jpg', '.jpeg', '.webp', '.eps', '.otf', '.ttf']);
+// Binary files with no in-app preview: shown as a download card in the editor.
+export const FONT_EXTENSIONS = new Set(['.otf', '.ttf']);
 export const ALLOWED_EXTENSIONS = new Set([...TEXT_EXTENSIONS, ...BINARY_EXTENSIONS]);
 
 export const IGNORED_BUILD_SUFFIXES = Object.freeze([
@@ -128,7 +135,13 @@ export function validateFileBuffer(buffer, extension) {
     (ext === '.webp' && buffer.subarray(0, 4).toString('ascii') === 'RIFF' && buffer.subarray(8, 12).toString('ascii') === 'WEBP') ||
     // Plain EPS, or a "DOS EPS binary" with a TIFF/WMF preview (C5 D0 D3 C6)
     (ext === '.eps' && (buffer.subarray(0, 10).toString('ascii') === '%!PS-Adobe'
-      || buffer.subarray(0, 4).equals(Buffer.from([0xc5, 0xd0, 0xd3, 0xc6]))));
+      || buffer.subarray(0, 4).equals(Buffer.from([0xc5, 0xd0, 0xd3, 0xc6])))) ||
+    // OpenType with CFF outlines ("OTTO"), or TrueType outlines (0x00010000 or
+    // Apple's "true"); either extension may hold either kind.
+    ((ext === '.otf' || ext === '.ttf') && (
+      buffer.subarray(0, 4).toString('latin1') === 'OTTO'
+      || buffer.subarray(0, 4).equals(Buffer.from([0x00, 0x01, 0x00, 0x00]))
+      || buffer.subarray(0, 4).toString('latin1') === 'true'));
 
   return matches ? null : `The file contents do not match the ${ext} extension.`;
 }

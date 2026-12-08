@@ -20,6 +20,19 @@ const MAX_CONCURRENT = parseInt(process.env.MAX_CONCURRENT_COMPILES || '2', 10);
 // .eps figures unconverted. Both TeX Live and MiKTeX accept this spelling.
 const SHELL_MODE_FLAG = '-shell-restricted';
 
+/** Create every source sub-folder inside the build folder (see doCompile). */
+export function mirrorSourceFolders(srcDir, outDir, rel = '', depth = 0) {
+  if (depth > 8) return;
+  let entries;
+  try { entries = fs.readdirSync(path.join(srcDir, rel), { withFileTypes: true }); } catch { return; }
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+    const child = path.join(rel, entry.name);
+    fs.mkdirSync(path.join(outDir, child), { recursive: true });
+    mirrorSourceFolders(srcDir, outDir, child, depth + 1);
+  }
+}
+
 /** TeX jobname for an input path: basename without its extension. */
 function jobBase(file) {
   const base = path.basename(file);
@@ -632,6 +645,10 @@ async function doCompile(projectId, file, compiler, { draft = false, scope = nul
   const outDir = getCompileOutputDir(projectId, { draft, scope: selectedScope?.id });
   if (clean) fs.rmSync(outDir, { recursive: true, force: true });
   fs.mkdirSync(outDir, { recursive: true });
+  // TeX writes the .aux of \include{chapters/intro} to <outdir>/chapters/,
+  // but never creates that folder: without it the build stops with
+  // "I can't write on file chapters/intro.aux". Mirror the source folders.
+  mirrorSourceFolders(srcDir, outDir);
   // Draft builds draw image boxes and XeLaTeX reads EPS itself (via
   // xdvipdfmx), so only pdfLaTeX/LuaLaTeX full builds need the EPS cache.
   let epsCacheDir = null;
