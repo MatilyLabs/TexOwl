@@ -29,6 +29,7 @@ import {
   getToken, githubRequest, githubWeb, isConfigured, signedInUser,
 } from './githubAccount.js';
 import { useProjectRepository } from './historyService.js';
+import { ownGitOptions } from './gitNetwork.js';
 
 const execFileAsync = promisify(execFile);
 const GIT = process.env.GIT_EXECUTABLE || 'git';
@@ -73,6 +74,17 @@ function parseRepository(input) {
   return { owner, name };
 }
 
+/** The branch pushes go to: the repository's default branch. */
+function defaultBranch(data) {
+  const branch = String(data?.default_branch || '');
+  if (!branch) return 'main';
+  if (!BRANCH.test(branch) || branch.includes('..') || branch.endsWith('/') || branch.endsWith('.lock')) {
+    throw fail(400, 'The main branch of this repository has a name TexOwl cannot push to. '
+      + 'Rename the branch on github.com (letters, digits, dots, hyphens, underscores and slashes), then choose the repository again.');
+  }
+  return branch;
+}
+
 /** "owner/name" as GitHub gave it, when it is a name TexOwl would accept; otherwise the fallback. */
 function repositoryName(fullName, fallback) {
   try {
@@ -85,6 +97,8 @@ function repositoryName(fullName, fallback) {
 
 // Projects with a push under way: one at a time, and the connection stays as it is meanwhile.
 const pushing = new Set();
+/** Whether a push of this project is under way (the project is then not deleted). */
+export const isPushing = (projectId) => pushing.has(projectId);
 const assertNotPushing = (projectId) => {
   if (pushing.has(projectId)) throw fail(409, 'This project is being pushed to GitHub right now. Try again when the push has finished.');
 };
@@ -126,7 +140,7 @@ export async function linkRepository(projectId, repository) {
   if (reply.data?.permissions && !reply.data.permissions.push) {
     throw fail(403, `Your GitHub account may read ${owner}/${name} but not push to it.`);
   }
-  const branch = BRANCH.test(reply.data?.default_branch || '') ? reply.data.default_branch : 'main';
+  const branch = defaultBranch(reply.data);
   saveLink(projectId, { repo: repositoryName(reply.data?.full_name, `${owner}/${name}`), branch, isPrivate: reply.data?.private });
   return publicLink(readLink(projectId));
 }
@@ -157,7 +171,7 @@ export async function createRepository(projectId, { name, isPrivate = true, desc
   }
   const created = reply.ok ? repositoryName(reply.data?.full_name, null) : null;
   if (!created) throw fail(502, `GitHub answered ${reply.status}.`);
-  const branch = BRANCH.test(reply.data.default_branch || '') ? reply.data.default_branch : 'main';
+  const branch = defaultBranch(reply.data);
   saveLink(projectId, { repo: created, branch, isPrivate: reply.data.private });
   return publicLink(readLink(projectId));
 }
@@ -263,12 +277,15 @@ function networkEnv(token) {
   return env;
 }
 
-// Only https to GitHub (and, in tests, a folder of this computer).
-const TRANSPORT = ['-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always',
-  ...(TEST_REMOTES ? ['-c', 'protocol.file.allow=always'] : [])];
-
-async function publishGit(projectId, args, { env = {}, timeout = 60000 } = {}) {
-  const result = await execFileAsync(GIT, [`--git-dir=${publishRepositoryPath(projectId)}`, ...TRANSPORT, ...args], {
+/**
+ * A Git command in the project's publish repository. `url`: the address a
+ * command that talks to GitHub uses. Only https to GitHub (and, in tests, a
+ * folder of this computer), and none of the user's own hooks or address
+ * rewrites: see gitNetwork.js.
+ */
+async function publishGit(projectId, args, { env = {}, timeout = 60000, url = null } = {}) {
+  const own = ownGitOptions({ url, localFolders: Boolean(TEST_REMOTES) });
+  const result = await execFileAsync(GIT, [`--git-dir=${publishRepositoryPath(projectId)}`, ...own, ...args], {
     windowsHide: true,
     encoding: 'utf8',
     maxBuffer: 16 * MB,
@@ -299,9 +316,6 @@ function networkError(error, token, link) {
   if (/Authentication failed|could not read Username|invalid credentials|HTTP 401|returned error: 401/i.test(text)) {
     return fail(401, 'GitHub did not accept the sign-in. Sign in to GitHub again, then push.', 'GITHUB_SIGNED_OUT');
   }
-  if (/Repository not found|not found|HTTP 404|returned error: 404|does not appear to be a git repository/i.test(text)) {
-    return fail(404, `GitHub has no repository ${link.repo} any more, or your account cannot reach it. Connect the project to a repository again.`);
-  }
   if (/GH001|Large files detected|exceeds GitHub's file size limit/i.test(text)) {
     return fail(413, 'GitHub refused the push because a file is larger than it allows (100 MB).');
   }
@@ -311,6 +325,14 @@ function networkError(error, token, link) {
   if (/GH013|rule violations|push declined/i.test(text)) {
     console.error('[github push]', text.slice(0, 2000));
     return fail(403, `GitHub's rules for ${link.repo} refused this push: a rule set on the repository, or something in a file that GitHub takes for a password or key.`);
+  }
+  // After GitHub's own refusals: those list file names, which may hold these words.
+  if (/Repository not found|not found|HTTP 404|returned error: 404|does not appear to be a git repository/i.test(text)) {
+    return fail(404, `GitHub has no repository ${link.repo} any more, or your account cannot reach it. Connect the project to a repository again.`);
+  }
+  if (/transport '[^']*' not allowed/i.test(text)) {
+    return fail(502, 'Git on this computer is set up to reach GitHub another way than https, which TexOwl does not use. '
+      + 'The log has the details.');
   }
   if (/\[rejected\]|non-fast-forward|fetch first|stale info/i.test(text)) {
     return fail(409, 'The repository on GitHub changed while TexOwl was pushing. Push again.', 'GITHUB_REMOTE_CHANGED');
@@ -347,21 +369,40 @@ async function fetchRemoteTip(projectId, link, token) {
   const url = remoteUrl(link.repo);
   const env = networkEnv(token);
   try {
-    const listed = await publishGit(projectId, ['ls-remote', url, `refs/heads/${link.branch}`], { env, timeout: NETWORK_TIMEOUT_MS });
+    const listed = await publishGit(projectId, ['ls-remote', url, `refs/heads/${link.branch}`], { env, url, timeout: NETWORK_TIMEOUT_MS });
     const tip = listed.split('\n').map((line) => line.trim().split(/\s+/))
       .find(([hash, ref]) => ref === `refs/heads/${link.branch}` && /^[0-9a-f]{40,64}$/.test(hash || ''))?.[0];
     if (!tip) return null;
-    const known = await publishGit(projectId, ['rev-parse', '--verify', '--quiet', remoteRef(link)]).then((out) => out.trim(), () => '');
-    if (known !== tip) {
-      // Only the newest commit is needed: the new one goes on top of it.
-      await publishGit(projectId, [
-        'fetch', '--no-tags', '--depth=1', url, `+refs/heads/${link.branch}:${remoteRef(link)}`,
-      ], { env, timeout: NETWORK_TIMEOUT_MS });
-    }
-    return tip;
+    const kept = () => publishGit(projectId, ['rev-parse', '--verify', '--quiet', remoteRef(link)]).then((out) => out.trim(), () => '');
+    if (await kept() === tip) return tip;
+    // Only the newest commit is needed: the new one goes on top of it.
+    await publishGit(projectId, [
+      'fetch', '--no-tags', '--depth=1', url, `+refs/heads/${link.branch}:${remoteRef(link)}`,
+    ], { env, url, timeout: NETWORK_TIMEOUT_MS });
+    // What was fetched, which is newer than what was listed when the branch moved in between.
+    return await kept() || tip;
   } catch (error) {
     throw await networkFailure(error, token, link);
   }
+}
+
+/**
+ * The branch TexOwl pushed to is not on GitHub any more: it was renamed
+ * (master to main, say) or deleted. Pushing to the old name would make a
+ * second, unrelated branch, so the push follows the repository's default
+ * branch. Returns the changed connection, or null when there is nothing to
+ * follow.
+ */
+async function followDefaultBranch(projectId, link) {
+  const reply = await githubRequest(`/repos/${link.repo}`);
+  if (reply.status === 404) {
+    throw fail(404, `GitHub has no repository ${link.repo} any more, or your account cannot reach it. Connect the project to a repository again.`);
+  }
+  if (!reply.ok) throw fail(502, `GitHub answered ${reply.status}.`);
+  const branch = defaultBranch(reply.data);
+  if (branch === link.branch) return null;
+  db.prepare('UPDATE github_links SET branch = ? WHERE project_id = ?').run(branch, projectId);
+  return readLink(projectId);
 }
 
 /* ------------------------------------------------------------------- API -- */
@@ -423,13 +464,14 @@ const cleanMessage = (message) => String(message || '').replace(/[\u0000-\u0008\
 export async function pushProject(projectId, { message, replaceRemote = false } = {}) {
   const token = getToken();
   if (!token) throw signedOut();
-  const link = readLink(projectId);
+  let link = readLink(projectId);
   if (!link) throw fail(409, 'Connect this project to a GitHub repository first.', 'GITHUB_NOT_LINKED');
   if (hasOwnRepository(projectId)) throw fail(409, OWN_REPOSITORY, 'GITHUB_OWN_REPOSITORY');
   const user = signedInUser();
   const login = user?.login || 'texowl';
   const author = {
-    name: user?.name || login,
+    // Git refuses a name without a letter or digit; the account name then stands in.
+    name: /[\p{L}\p{N}]/u.test(user?.name || '') ? user.name : login,
     // GitHub's own private address of the account: the commit shows as theirs.
     email: user?.id ? `${user.id}+${login}@users.noreply.github.com` : `${login}@users.noreply.github.com`,
   };
@@ -448,7 +490,14 @@ export async function pushProject(projectId, { message, replaceRemote = false } 
     const report = { files: snapshot.files, bytes: snapshot.bytes, skipped: snapshot.skipped, large: snapshot.large };
 
     await ensurePublishRepository(projectId);
-    const remoteTip = await fetchRemoteTip(projectId, link, token);
+    let remoteTip = await fetchRemoteTip(projectId, link, token);
+    if (!remoteTip && link.pushed_commit) {
+      const followed = await followDefaultBranch(projectId, link);
+      if (followed) {
+        link = followed;
+        remoteTip = await fetchRemoteTip(projectId, link, token);
+      }
+    }
 
     const record = (commit) => db.prepare(`
       UPDATE github_links SET pushed_commit = ?, pushed_revision = ?, pushed_at = ? WHERE project_id = ?
@@ -483,8 +532,9 @@ export async function pushProject(projectId, { message, replaceRemote = false } 
     })).trim();
     try {
       // No force: a branch that moved meanwhile refuses this, and the user is asked.
-      await publishGit(projectId, ['push', remoteUrl(link.repo), `${commit}:refs/heads/${link.branch}`], {
+      await publishGit(projectId, ['push', '--no-verify', remoteUrl(link.repo), `${commit}:refs/heads/${link.branch}`], {
         env: networkEnv(token),
+        url: remoteUrl(link.repo),
         timeout: NETWORK_TIMEOUT_MS,
       });
     } catch (error) {

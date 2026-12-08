@@ -7,6 +7,10 @@
  * files over GitHub's limit stay local and are named, that the local
  * history is left alone, and that the sign-in never reaches a reply.
  *
+ * The server runs with Git settings of the user's that would break or spy
+ * on a push (a global pre-push hook that refuses, addresses rewritten to
+ * SSH): every push here has to work in spite of them.
+ *
  * Run:  node --test test/githubPublish.test.js
  */
 import { test, before, after } from 'node:test';
@@ -23,6 +27,10 @@ const BASE = `http://127.0.0.1:${PORT}/api`;
 const ROOT = path.join(__dirname, '..', 'data-test-github-publish');
 const DATA = path.join(ROOT, 'data');
 const REMOTES = path.join(ROOT, 'remotes');
+const USER_HOOKS = path.join(ROOT, 'user-hooks');
+const HOOK_RAN = path.join(ROOT, 'hook-ran.txt');
+const USER_GITCONFIG = path.join(ROOT, 'user.gitconfig');
+const defaultBranches = {}; // "owner/name" -> the default branch the fake GitHub reports
 const TOKEN = 'gho_publishtoken0123456789abcdefghijklm';
 const GIT = process.env.GIT_EXECUTABLE || 'git';
 const REFUSED = 200000; // stands in for 100 MB
@@ -92,6 +100,21 @@ before(async () => {
   commitOutside('octo-test/existing', 'README.md', '# Already here\n', 'Initial commit');
   makeRemote('octo-test/readonly');
 
+  // The user's own Git settings, as the server's Git sees them.
+  const slashes = (folder) => folder.replace(/\\/g, '/');
+  const quoted = (text) => `"${text.replace(/\\/g, '\\\\')}"`;
+  fs.mkdirSync(USER_HOOKS, { recursive: true });
+  fs.writeFileSync(path.join(USER_HOOKS, 'pre-push'), `#!/bin/sh\nenv > "${slashes(HOOK_RAN)}"\nexit 1\n`, { mode: 0o755 });
+  fs.writeFileSync(USER_GITCONFIG, [
+    '[core]',
+    `\thooksPath = ${slashes(USER_HOOKS)}`,
+    '[url "ssh://git@nowhere.invalid/"]',
+    `\tinsteadOf = ${quoted(REMOTES + path.sep)}`,
+    '[url "ssh://git@elsewhere.invalid/"]',
+    `\tpushInsteadOf = ${quoted(REMOTES + path.sep)}`,
+    '',
+  ].join('\n'));
+
   fake = http.createServer((req, res) => {
     let body = '';
     req.on('data', (c) => { body += c; });
@@ -123,7 +146,7 @@ before(async () => {
         return json({
           full_name: `${named[1]}/${named[2]}`,
           private: false,
-          default_branch: 'main',
+          default_branch: defaultBranches[`${named[1]}/${named[2]}`] || 'main',
           archived: false,
           permissions: { pull: true, push: named[2] !== 'readonly' },
         });
@@ -145,6 +168,7 @@ before(async () => {
       TEXOWL_TEST_GITHUB_REMOTES: REMOTES,
       TEXOWL_TEST_GITHUB_REFUSED_BYTES: String(REFUSED),
       TEXOWL_TEST_GITHUB_WARNED_BYTES: String(WARNED),
+      GIT_CONFIG_GLOBAL: USER_GITCONFIG,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
@@ -334,6 +358,50 @@ test('content on GitHub that TexOwl did not push is never replaced without askin
   assert.equal((await push(project.id)).status, 200);
 });
 
+test('a branch renamed on GitHub is followed, not made a second time', async () => {
+  const project = await newProject('Renamed');
+  await call(gh(project.id, '/link'), { method: 'POST', body: { create: { name: 'renamed' } } });
+  const first = await push(project.id);
+  assert.equal(first.status, 200, first.text);
+  const repo = 'octo-test/renamed';
+  const branches = () => git(remote(repo), 'for-each-ref', '--format=%(refname)', 'refs/heads').split('\n').filter(Boolean).sort();
+  const rename = (from, to, commit) => {
+    git(remote(repo), 'update-ref', `refs/heads/${to}`, commit);
+    git(remote(repo), 'update-ref', '-d', `refs/heads/${from}`);
+    git(remote(repo), 'symbolic-ref', 'HEAD', `refs/heads/${to}`);
+    defaultBranches[repo] = to;
+  };
+  const text = (line) => `\\documentclass{article}\n\\begin{document}\n${line}\n\\end{document}\n`;
+
+  // main becomes trunk on GitHub, with the commit TexOwl pushed: no question, one branch.
+  rename('main', 'trunk', first.body.data.commit);
+  await save(project.id, 'main.tex', text('After the rename.'));
+  const second = await push(project.id);
+  assert.equal(second.status, 200, second.text);
+  assert.equal(second.body.data.pushed, true);
+  assert.equal(second.body.data.link.branch, 'trunk');
+  assert.deepEqual(branches(), ['refs/heads/trunk']);
+  assert.equal(git(remote(repo), 'rev-parse', 'trunk'), second.body.data.commit);
+  assert.equal(git(remote(repo), 'rev-parse', 'trunk^'), first.body.data.commit, 'on top of what was pushed before');
+
+  // Renamed again, and someone committed there meanwhile: followed, and asked first.
+  const elsewhere = git(remote(repo), '-c', 'user.name=Someone', '-c', 'user.email=someone@example.invalid',
+    'commit-tree', `${first.body.data.commit}^{tree}`, '-p', second.body.data.commit, '-m', 'Made on github.com');
+  rename('trunk', 'release', elsewhere);
+  await save(project.id, 'main.tex', text('After the second rename.'));
+  const asked = await push(project.id);
+  assert.equal(asked.status, 409, asked.text);
+  assert.equal(asked.body.code, 'GITHUB_REMOTE_CHANGED');
+  assert.ok(asked.body.message.includes('release'), asked.text);
+  assert.deepEqual(branches(), ['refs/heads/release']);
+  assert.equal(git(remote(repo), 'rev-parse', 'release'), elsewhere);
+
+  const onTop = await push(project.id, { replaceRemote: true });
+  assert.equal(onTop.status, 200, onTop.text);
+  assert.deepEqual(branches(), ['refs/heads/release']);
+  assert.equal(git(remote(repo), 'rev-parse', 'release^'), elsewhere, 'their commit stays in the history');
+});
+
 test('a project that is a Git repository of the user\'s own is not pushed by TexOwl', async () => {
   const project = await newProject('Own repository');
   await call(gh(project.id, '/link'), { method: 'POST', body: { create: { name: 'own' } } });
@@ -389,6 +457,8 @@ test('disconnecting and deleting leave nothing behind, and no reply carried the 
   const refused = await push(other.id);
   assert.equal(refused.status, 401);
   assert.equal(refused.body.code, 'GITHUB_SIGNED_OUT');
+
+  assert.ok(!fs.existsSync(HOOK_RAN), 'a Git hook of the user\'s never ran inside a push, so it never saw the sign-in');
 
   const basic = Buffer.from(`x-access-token:${TOKEN}`).toString('base64');
   for (const text of replies) {

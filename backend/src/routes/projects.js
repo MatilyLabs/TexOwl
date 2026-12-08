@@ -12,6 +12,7 @@ import { createProjectFolder, discardProjectFolder } from '../services/projectLo
 import { validateProject, validateProjectRecord } from '../middleware/validateProject.js';
 import { TEMPLATES, COMPILERS } from '../../../shared/constants.js';
 import { ensureProjectHistory, removeProjectHistory } from '../services/historyService.js';
+import { isPushing } from '../services/githubPublish.js';
 import multer from 'multer';
 import { uploadQuarantineDir } from '../config/paths.js';
 import { FILE_LIMITS, isIgnoredBuildArtifact, uploadedFileName } from '../security/filePolicy.js';
@@ -270,6 +271,14 @@ router.delete('/:id', validateProjectRecord, async (req, res, next) => {
   const { id } = req.project;
   const ownFolder = hasCustomLocation(id);
   try {
+    // A push reads the project's history while it talks to GitHub.
+    if (isPushing(id)) {
+      return res.status(409).json({
+        error: true,
+        message: 'This project is being pushed to GitHub right now. Delete it when the push has finished.',
+      });
+    }
+
     // A compile of this project holds its files open: stop it first.
     stopCompile(id);
 

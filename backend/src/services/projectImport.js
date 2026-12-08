@@ -20,6 +20,7 @@ import {
 } from '../security/filePolicy.js';
 import { getFileType } from '../utils/fileHelpers.js';
 import { ensureProjectHistory, removeProjectHistory } from './historyService.js';
+import { ownGitOptions } from './gitNetwork.js';
 import { COMPILERS } from '../../../shared/constants.js';
 import { getToken as getGithubToken } from './githubAccount.js';
 
@@ -424,7 +425,8 @@ export async function importGithub({ url, branch, token, name, compiler, locatio
     }
     const args = [
       '-c', 'core.symlinks=false', '-c', 'core.longpaths=true', '-c', 'core.autocrlf=false',
-      '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always',
+      // Only https, and none of the user's own hooks or address rewrites.
+      ...ownGitOptions({ url: source.url }),
       'clone', '--depth', '1', '--single-branch', '--no-tags',
       ...(source.ref ? ['--branch', source.ref] : []),
       '--', source.url, dest,
