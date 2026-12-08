@@ -111,6 +111,7 @@ Overleaf is excellent for live collaboration. TexOwl is for the times you want t
 - Full project history with named checkpoints, so you can go back to any earlier version
 - Sync projects through your own Dropbox, Google Drive, OneDrive or iCloud folder
 - Push a project to a GitHub repository of yours, private by default, only when you press Push; files over 100 MB stay local
+- Share a project with your supervisor or co-authors through a private GitHub repository: they can read, comment on and download every version you push
 - Everything stays on your computer unless you choose to sync or push it: no tracking, no account
 
 **Bring your projects**
@@ -198,7 +199,7 @@ Yes. Open the project and choose *Project → Push to GitHub*, or use the Push t
 Yes. TexOwl saves a full history of every project on your computer, and you can add named checkpoints such as "submitted to journal".
 
 ### Can several people edit the same document at the same time?
-Not yet. TexOwl is built for writing on your own computer. For live co-editing, Overleaf is still the better choice today; you can import Overleaf projects into TexOwl whenever you want to work offline.
+Not yet. TexOwl is built for writing on your own computer. For live co-editing, Overleaf is still the better choice today. You can share your work by pushing a project to a private GitHub repository, where your supervisor or co-authors can read it; changes they make there are not brought back into TexOwl yet. You can import Overleaf projects into TexOwl whenever you want to work offline.
 
 ### Is my work private?
 Yes. Your projects are files on your own disk. TexOwl doesn't upload them anywhere unless you choose a cloud folder for sync or push a project to GitHub.

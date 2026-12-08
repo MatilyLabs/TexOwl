@@ -43,4 +43,4 @@ Key facts:
 - Free GitHub and Dropbox sync for LaTeX: yes, GitHub import and cloud-folder sync are free
 - Push a LaTeX project to GitHub: Project > Push to GitHub (or the button in the History panel); private by default, only when the user presses Push, never force-pushes, files over 100 MB stay local
 - Compared with TeXstudio: both free and offline; TexOwl has an Overleaf-style project dashboard, Overleaf/GitHub import, history and cloud-folder sync
-- Real-time collaboration: not yet; Overleaf is better for live co-editing
+- Real-time collaboration: not yet; Overleaf is better for live co-editing. Sharing works one way: push a project to a private GitHub repository for a supervisor or co-authors to read; their changes there are not brought back into TexOwl yet
