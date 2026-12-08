@@ -1,6 +1,6 @@
 [package]
 name = "texowl"
-version = "1.0.2"
+version = "1.0.3"
 description = "TexOwl: a free, offline LaTeX editor"
 authors = ["Ripon Chandra Malo", "Matily"]
 license = "AGPL-3.0-only"
