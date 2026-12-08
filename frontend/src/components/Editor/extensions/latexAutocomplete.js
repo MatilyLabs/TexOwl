@@ -265,23 +265,29 @@ function hasMatchingEndAfter(source, from, name) {
   return false;
 }
 
+// A line that only opens an environment, with its arguments if any:
+// \begin{figure}[htbp], \begin{tabular}{ll}, \begin{minipage}[t]{0.5\linewidth}.
+const LONE_BEGIN = /^(\s*)\\begin\{([A-Za-z*@-]+)\}(?:\s*\[[^\][]*\]|\s*\{(?:[^{}]|\{[^{}]*\})*\})*\s*$/;
+
 /** Return a CodeMirror transaction spec for Enter after a lone \begin line. */
 export function environmentCloseEdit(state) {
   const selection = state.selection.main;
   if (!selection.empty) return null;
   const line = state.doc.lineAt(selection.head);
-  const before = state.sliceDoc(line.from, selection.head);
   const after = state.sliceDoc(selection.head, line.to);
-  const match = /^(\s*)\\begin\{([A-Za-z*@-]+)\}\s*$/.exec(before);
-  if (!match || after.trim()) return null;
+  // The cursor is at the end of the line, or only the brackets the editor
+  // closed by itself follow it ("\begin{figure}[h|]").
+  if (!/^[\]}]*\s*$/.test(after)) return null;
+  const match = LONE_BEGIN.exec(line.text);
+  if (!match) return null;
   const [, indentation, name] = match;
   const source = state.doc.toString();
-  if (hasMatchingEndAfter(source, selection.head, name)) return null;
+  if (hasMatchingEndAfter(source, line.to, name)) return null;
   const innerIndent = `${indentation}  `;
   const insert = `\n${innerIndent}\n${indentation}\\end{${name}}`;
   return {
-    changes: { from: selection.head, insert },
-    selection: { anchor: selection.head + 1 + innerIndent.length },
+    changes: { from: line.to, insert },
+    selection: { anchor: line.to + 1 + innerIndent.length },
     scrollIntoView: true,
     userEvent: 'input',
   };

@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import ProjectDashboard from './components/Projects/ProjectDashboard.jsx';
 import MainLayout from './components/Layout/MainLayout.jsx';
 import { DialogProvider } from './components/Common/DialogProvider.jsx';
+import ErrorBoundary from './components/Common/ErrorBoundary.jsx';
 import OpenedFilesListener from './components/Projects/OpenedFilesListener.jsx';
 
 // Editor pulls in CodeMirror + PDF.js — load it only when a project opens
@@ -22,6 +23,7 @@ const EditorFallback = () => (
 
 function App() {
   return (
+    <ErrorBoundary>
     <DialogProvider>
       <BrowserRouter>
         <OpenedFilesListener />
@@ -51,6 +53,7 @@ function App() {
         </Routes>
       </BrowserRouter>
     </DialogProvider>
+    </ErrorBoundary>
   );
 }
 

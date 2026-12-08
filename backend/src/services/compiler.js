@@ -158,9 +158,14 @@ export function needsReferenceConvergence(logContent, auxContent) {
     || hasResolvableWarning('Reference', 'newlabel');
 }
 
+// What a draft or chapter-only compile adds to its copy of the main
+// document goes on existing lines, never on new ones, so every line number
+// TeX reports is the line in the user's file.
+const DRAFT_PREFIX = '\\PassOptionsToPackage{draft}{graphicx}';
+
 /** Build the ephemeral main source used for graphics-free draft previews. */
 export function createDraftSource(source) {
-  return `\\PassOptionsToPackage{draft}{graphicx}\n${source}`;
+  return `${DRAFT_PREFIX}${source}`;
 }
 
 const AUXILIARY_SUFFIXES = [
@@ -358,7 +363,7 @@ export function createScopedSource(source, scopeOrIncludeToken, { draft = false 
   const scope = typeof scopeOrIncludeToken === 'string'
     ? { kind: 'include', includeToken: scopeOrIncludeToken }
     : scopeOrIncludeToken;
-  const prefix = draft ? '\\PassOptionsToPackage{draft}{graphicx}\n' : '';
+  const prefix = draft ? DRAFT_PREFIX : '';
   const siblingTokens = new Set(scope?.inputTokens || []);
 
   // Blank out the body-level \input parts other than `keepToken` (same
@@ -387,7 +392,7 @@ export function createScopedSource(source, scopeOrIncludeToken, { draft = false 
     const documentClass = /\\documentclass(?:\s*\[[^\]]*\])?\s*\{[^{}]+\}/.exec(searchableLatex(text));
     if (!documentClass) throw new Error('Scoped compilation requires a main document with \\documentclass.');
     const insertionPoint = documentClass.index + documentClass[0].length;
-    return `${text.slice(0, insertionPoint)}\n\\includeonly{${includeToken}}${text.slice(insertionPoint)}`;
+    return `${text.slice(0, insertionPoint)}\\includeonly{${includeToken}}${text.slice(insertionPoint)}`;
   };
 
   if (scope?.kind === 'input') {
@@ -785,6 +790,7 @@ async function doCompile(projectId, file, compiler, { draft = false, scope = nul
   // chapters/main.tex land at <outdir>/main.pdf, not chapters/main.pdf.
   const fileBase = jobBase(file);
   let compileTarget = file;
+  let wrapperName = null; // the generated copy of the main document, if any
 
   if (draft || selectedScope) {
     // Generate an ephemeral source instead of touching the user's document.
@@ -801,6 +807,7 @@ async function doCompile(projectId, file, compiler, { draft = false, scope = nul
     }
     fs.writeFileSync(wrapperPath, generatedSource, 'utf8');
     compileTarget = wrapperPath;
+    wrapperName = path.basename(wrapperPath);
   }
 
   const scopeWarnings = [...epsWarnings];
@@ -935,6 +942,11 @@ async function doCompile(projectId, file, compiler, { draft = false, scope = nul
   }
 
   const parsedLog = parseLatexLog(logContent, { rootDirs: [srcDir, outDir] });
+  // Messages about the generated copy are about the main document: same
+  // text, same lines (see DRAFT_PREFIX).
+  if (wrapperName) {
+    for (const entry of parsedLog) if (entry.file === wrapperName) entry.file = file;
+  }
   // BibTeX/Biber failures are only in <jobname>.blg (or, for a missing .bib,
   // in latexmk's output); LaTeX's log just shows undefined citations.
   if (usedLatexmk && !result.timedOut) {

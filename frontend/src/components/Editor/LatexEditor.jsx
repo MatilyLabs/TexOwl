@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useImperativeHandle, forwardRef, useState } from 'react';
 import { EditorState, Annotation, Compartment, StateEffect, StateField } from "@codemirror/state";
 import { Decoration, EditorView, keymap, lineNumbers } from "@codemirror/view";
-import { defaultKeymap, history, historyKeymap, redo, undo } from "@codemirror/commands";
+import { defaultKeymap, history, historyKeymap, indentLess, indentMore, redo, undo } from "@codemirror/commands";
 import { openSearchPanel, searchKeymap } from "@codemirror/search";
 import { useSettingsStore } from '../../store/settingsStore';
 import { duskNight, duskLight } from "./extensions/editorTheme.js";
@@ -9,13 +9,14 @@ import { languageForFile } from "./extensions/latexLanguage.js";
 
 // Language Intelligence imports
 import { bracketMatching } from "@codemirror/language";
-import { autocompletion, closeBrackets } from "@codemirror/autocomplete";
+import { acceptCompletion, autocompletion, closeBrackets } from "@codemirror/autocomplete";
 import { lintGutter, nextDiagnostic, openLintPanel } from '@codemirror/lint';
 import {
   closeEnvironmentOnEnter,
   createLatexCompletionSource,
 } from './extensions/latexAutocomplete.js';
 import { latexSyntaxLinter } from './extensions/latexDiagnostics.js';
+import { buildSnippet } from './toolbarSnippets.js';
 import ContextMenu from '../Common/ContextMenu.jsx';
 import {
   CircleAlert, Clipboard, ClipboardPaste, Copy, Crosshair, Scissors, Trash2,
@@ -55,6 +56,17 @@ const syncLineTheme = EditorView.baseTheme({
     '100%': { backgroundColor: 'rgba(47, 191, 160, 0)', boxShadow: 'inset 4px 0 0 rgba(47, 191, 160, 0)' },
   },
 });
+
+// Tab: take the highlighted suggestion; else indent the selected lines, or
+// insert one step of indentation at the cursor. (Without this, Tab moved
+// the focus out of the editor.)
+const INDENT = '  ';
+function tabKey(view) {
+  if (acceptCompletion(view)) return true;
+  if (view.state.selection.ranges.some((range) => !range.empty)) return indentMore(view);
+  view.dispatch(view.state.update(view.state.replaceSelection(INDENT), { scrollIntoView: true, userEvent: 'input' }));
+  return true;
+}
 
 const LatexEditor = forwardRef(({
   value, onChange, onJumpToPdf, completionIndex, activeFile, loadKey,
@@ -144,43 +156,13 @@ const LatexEditor = forwardRef(({
       return;
     }
 
-    const snippets = {
-      section: ['\\section{', '}', 'Section title'],
-      bold: ['\\textbf{', '}', 'bold text'],
-      italic: ['\\textit{', '}', 'italic text'],
-      math: ['$', '$', 'x^2'],
-      link: ['\\href{https://example.com}{', '}', 'link text'],
-      citation: ['\\cite{', '}', 'citation-key'],
-      figure: [
-        '\\begin{figure}[htbp]\n  \\centering\n  \\includegraphics[width=0.8\\linewidth]{',
-        '}\n  \\caption{Caption}\n  \\label{fig:label}\n\\end{figure}',
-        'figure-file',
-      ],
-      table: [
-        '\\begin{table}[htbp]\n  \\centering\n  \\begin{tabular}{ll}\n    ',
-        '\n  \\end{tabular}\n  \\caption{Caption}\n\\end{table}',
-        'Column 1 & Column 2 \\\\',
-      ],
-      list: [
-        '\\begin{itemize}\n  \\item ',
-        '\n\\end{itemize}',
-        'List item',
-      ],
-    };
-    const snippet = snippets[command];
+    const snippet = buildSnippet(command, selectedText);
     if (!snippet) return;
-
-    const [before, after, placeholder] = snippet;
-    const inner = selectedText || placeholder;
     view.dispatch({
-      changes: {
-        from: selection.from,
-        to: selection.to,
-        insert: `${before}${inner}${after}`,
-      },
+      changes: { from: selection.from, to: selection.to, insert: snippet.insert },
       selection: {
-        anchor: selection.from + before.length,
-        head: selection.from + before.length + inner.length,
+        anchor: selection.from + snippet.selectFrom,
+        head: selection.from + snippet.selectTo,
       },
     });
     view.focus();
@@ -267,6 +249,7 @@ const LatexEditor = forwardRef(({
         // inserts a blank line) and the browser's "Save page" do not also run.
         { key: 'Mod-Enter', run: () => true },
         { key: 'Mod-s', run: () => true },
+        { key: 'Tab', run: tabKey, shift: indentLess },
         ...defaultKeymap,
         ...historyKeymap,
         ...searchKeymap,

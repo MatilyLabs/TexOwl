@@ -97,6 +97,13 @@ app.get('/api/health', (req, res) => {
   res.json({ status: 'ok', message: 'TexOwl backend is running' });
 });
 
+// An unknown API address is "not found" in JSON. Without this the
+// catch-all below answers it with the app's page and status 200, which the
+// editor then takes for data.
+app.use('/api', (req, res) => {
+  res.status(404).json({ error: true, message: 'Not found' });
+});
+
 // Serve built frontend when present (production / packaged mode)
 const frontendDist = path.join(__dirname, '../../frontend/dist');
 if (fs.existsSync(frontendDist)) {

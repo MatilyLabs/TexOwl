@@ -363,6 +363,13 @@ router.get('/:id/pdf', validateProject, (req, res) => {
   if (!pdfPath) {
     // The viewer asks with ?optional=1: "no PDF yet" is normal there, not an error.
     if (req.query.optional === '1') return res.status(204).end();
+    // "Download compiled PDF" and "Open PDF separately" open this address in
+    // a browser tab: answer a person in words, not in JSON.
+    if (req.accepts(['json', 'html']) === 'html') {
+      return res.status(404).type('html').send('<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        + '<meta name="color-scheme" content="light dark"><title>No PDF yet</title></head>'
+        + '<body><h1>No PDF yet</h1><p>This project has not been compiled. Compile it in TexOwl, then try again.</p></body></html>');
+    }
     return res.status(404).json({ error: true, message: 'PDF not found. Please compile the project first.' });
   }
 

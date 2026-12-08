@@ -8,7 +8,8 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "lint": "eslint src/"
+    "lint": "eslint src/",
+    "test": "node --test test/latexAutocomplete.test.js test/latexDiagnostics.test.js test/outline.test.js test/saveTracker.test.js test/toolbarSnippets.test.js test/wordCount.test.js test/logEntries.test.js test/pdfLinks.test.js"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.18.0",

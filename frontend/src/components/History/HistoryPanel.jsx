@@ -74,7 +74,7 @@ function PatchViewer({ viewer, onClose }) {
   );
 }
 
-export default function HistoryPanel({ projectId, onRestored }) {
+export default function HistoryPanel({ projectId, onBeforeRestore, onRestored }) {
   const dialog = useDialog();
   const [revisions, setRevisions] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
@@ -178,6 +178,8 @@ export default function HistoryPanel({ projectId, onRestored }) {
     if (!confirmed) return;
     setBusy(true);
     try {
+      // Text typed just now is written first, so the safety checkpoint holds it.
+      await onBeforeRestore?.();
       const response = await api.post(`/projects/${projectId}/history/${revision.id}/restore`, filePath ? { path: filePath } : {});
       await onRestored?.(response.data.data);
       await load();

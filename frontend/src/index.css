@@ -155,3 +155,14 @@ body {
 .split-handle.dragging {
   background: rgb(var(--accent));
 }
+
+/* Links in the compiled PDF (see PdfViewer). */
+.pdf-link {
+  cursor: pointer;
+  border-radius: 2px;
+}
+.pdf-link:hover,
+.pdf-link:focus-visible {
+  background: rgb(var(--accent) / 0.18);
+  outline: 1px solid rgb(var(--accent) / 0.55);
+}

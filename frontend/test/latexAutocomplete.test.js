@@ -126,3 +126,21 @@ test('Enter after a manual begin inserts an indented matching end once', () => {
   const closedState = EditorState.create({ doc: alreadyClosed, selection: { anchor: source.length } });
   assert.equal(environmentCloseEdit(closedState), null);
 });
+
+test('Enter closes an environment that was opened with arguments', () => {
+  const close = (source, cursor = source.length) => {
+    const state = EditorState.create({ doc: source, selection: { anchor: cursor } });
+    const edit = environmentCloseEdit(state);
+    return edit ? state.update(edit).state.doc.toString() : null;
+  };
+  assert.equal(close('\\begin{figure}[htbp]'), '\\begin{figure}[htbp]\n  \n\\end{figure}');
+  assert.equal(close('\\begin{tabular}{l|l}'), '\\begin{tabular}{l|l}\n  \n\\end{tabular}');
+  assert.equal(close('\\begin{minipage}[t]{0.5\\linewidth}'), '\\begin{minipage}[t]{0.5\\linewidth}\n  \n\\end{minipage}');
+  assert.equal(close('\\begin{table*}[h] '), '\\begin{table*}[h] \n  \n\\end{table*}');
+  // The cursor is still inside the bracket the editor closed by itself.
+  assert.equal(close('\\begin{figure}[h]', '\\begin{figure}[h'.length), '\\begin{figure}[h]\n  \n\\end{figure}');
+  // Text after the opening, or text after the cursor, is left alone.
+  assert.equal(close('\\begin{itemize}\\item one'), null);
+  assert.equal(close('\\begin{figure}[h] text', '\\begin{figure}[h]'.length), null);
+  assert.equal(close('\\begin{figure}[h]\ncontent\n\\end{figure}', '\\begin{figure}[h]'.length), null);
+});

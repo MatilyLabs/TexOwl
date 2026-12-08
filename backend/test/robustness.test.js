@@ -314,3 +314,118 @@ test('socket save replies name the save they answer', async () => {
   assert.equal(failed.path, 'figure.png');
   ws.close();
 });
+
+test('an error in a draft or chapter-only compile names the main document and its line', async () => {
+  const project = await newProject('Draft error');
+  await call(`/projects/${project.id}/files`, { method: 'POST', body: { path: 'chapters', type: 'folder' } });
+  await call(`/projects/${project.id}/files/chapters/one.tex`, { method: 'PUT', body: { content: '\\chapter{One}\nText.\n' } });
+  await call(`/projects/${project.id}/files/main.tex`, {
+    method: 'PUT',
+    body: { content: '\\documentclass{report}\n\\begin{document}\n\\include{chapters/one}\n\\undefinedmacro\n\\end{document}\n' },
+  });
+  const scopes = await call(`/compile/${project.id}/scopes?file=main.tex`);
+  const scope = scopes.body.data.scopes[0];
+  assert.ok(scope, scopes.text);
+
+  for (const options of [{}, { draft: true }, { scope: scope.id }, { scope: scope.id, draft: true }]) {
+    const result = await call('/compile', { method: 'POST', body: { projectId: project.id, ...options } });
+    const log = result.body.data.parsedLog;
+    const error = log.find((entry) => entry.type === 'error' && /Undefined control sequence/.test(entry.message));
+    assert.ok(error, `${JSON.stringify(options)}: ${result.text.slice(0, 400)}`);
+    assert.equal(error.file, 'main.tex', JSON.stringify(options));
+    assert.equal(error.line, 4, JSON.stringify(options));
+    assert.ok(!log.some((entry) => /__texowl_/.test(entry.file || '')), JSON.stringify(options));
+  }
+});
+
+test('an unknown API address answers "not found" in JSON, not the app page', async () => {
+  for (const url of ['/projects/a/b', '/no-such-thing', '/projects/a/b/history/state']) {
+    const missing = await call(url);
+    assert.equal(missing.status, 404, url);
+    assert.equal(missing.body?.error, true, `${url}: ${missing.text.slice(0, 80)}`);
+  }
+});
+
+test('a folder cannot be moved into itself, however the names are capitalised', async () => {
+  const project = await newProject('Folder into itself');
+  await call(`/projects/${project.id}/files`, { method: 'POST', body: { path: 'Chapters', type: 'folder' } });
+  await call(`/projects/${project.id}/files/Chapters/one.tex`, { method: 'PUT', body: { content: 'One.\n' } });
+  const move = (newPath) => call(`/projects/${project.id}/files/Chapters/move`, { method: 'PATCH', body: { newPath } });
+
+  assert.equal((await move('Chapters/old')).status, 400);
+  const otherCase = await move('chapters/old');
+  assert.notEqual(otherCase.status, 500, otherCase.text);
+  if (process.platform !== 'linux') {
+    // "chapters" is the same folder as "Chapters" here.
+    assert.equal(otherCase.status, 400, otherCase.text);
+    assert.match(otherCase.body.message, /inside itself/);
+    assert.ok(fs.existsSync(path.join(projectDir(project.id), 'Chapters', 'one.tex')));
+    // A rename that only changes the capitals is still fine.
+    assert.equal((await move('chapters')).status, 200);
+    assert.ok(fs.readdirSync(projectDir(project.id)).includes('chapters'));
+  }
+});
+
+test('opening the PDF of a project that was never compiled says so in words', async () => {
+  const project = await newProject('No PDF yet');
+  const page = await call(`/projects/${project.id}/pdf?download=1`, {
+    headers: { Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' },
+  });
+  assert.equal(page.status, 404);
+  assert.match(page.headers.get('content-type'), /text\/html/);
+  assert.match(page.text, /No PDF yet/);
+  assert.equal(page.body, null, 'not JSON');
+
+  const data = await call(`/projects/${project.id}/pdf`);
+  assert.equal(data.status, 404);
+  assert.equal(data.body.error, true);
+  assert.equal((await call(`/projects/${project.id}/pdf?optional=1`)).status, 204);
+});
+
+test('"Keep my version" replaces the file the user was asked about, never a newer change', async () => {
+  const project = await newProject('Keep my version');
+  const url = `/projects/${project.id}/files/main.tex`;
+  const onDisk = path.join(projectDir(project.id), 'main.tex');
+  const save = (body) => call(url, { method: 'PUT', body: { clientId: 'window-1', ...body } });
+  const base = (await call(url)).body.version;
+
+  // Another program changes the file: the save is refused and says which
+  // version of the file the user is asked about.
+  fs.writeFileSync(onDisk, 'theirs 1');
+  const refused = await save({ content: 'mine', baseVersion: base });
+  assert.equal(refused.status, 409, refused.text);
+  assert.equal(refused.body.conflict, 'changed');
+  assert.equal(typeof refused.body.version, 'string');
+
+  // It changes again before the answer arrives: the answer was about
+  // "theirs 1", so "theirs 2" is not replaced.
+  fs.writeFileSync(onDisk, 'theirs 2');
+  const again = await save({ content: 'mine', baseVersion: base, force: true, overVersion: refused.body.version });
+  assert.equal(again.status, 409, again.text);
+  assert.notEqual(again.body.version, refused.body.version);
+  assert.equal(fs.readFileSync(onDisk, 'utf8'), 'theirs 2');
+
+  const kept = await save({ content: 'mine', baseVersion: base, force: true, overVersion: again.body.version });
+  assert.equal(kept.status, 200, kept.text);
+  assert.equal(fs.readFileSync(onDisk, 'utf8'), 'mine');
+
+  // The same for a file that was deleted and came back with other text.
+  fs.rmSync(onDisk);
+  const gone = await save({ content: 'mine 2', baseVersion: kept.body.version });
+  assert.equal(gone.status, 409, gone.text);
+  assert.equal(gone.body.conflict, 'deleted');
+  assert.equal(gone.body.version, null);
+  fs.writeFileSync(onDisk, 'theirs 3');
+  const back = await save({ content: 'mine 2', force: true, overVersion: null });
+  assert.equal(back.status, 409, back.text);
+  assert.equal(back.body.conflict, 'changed');
+  assert.equal(fs.readFileSync(onDisk, 'utf8'), 'theirs 3');
+  fs.rmSync(onDisk);
+  assert.equal((await save({ content: 'mine 2', force: true, overVersion: null })).status, 200);
+  assert.equal(fs.readFileSync(onDisk, 'utf8'), 'mine 2');
+
+  // A forced save that names no version goes ahead, as before.
+  fs.writeFileSync(onDisk, 'theirs 4');
+  assert.equal((await save({ content: 'mine 3', force: true })).status, 200);
+  assert.equal(fs.readFileSync(onDisk, 'utf8'), 'mine 3');
+});

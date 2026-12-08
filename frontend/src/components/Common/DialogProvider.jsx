@@ -16,12 +16,34 @@ export function DialogProvider({ children }) {
   const [inputValue, setInputValue] = useState('');
   const [validationError, setValidationError] = useState('');
   const inputRef = useRef(null);
+  const sectionRef = useRef(null);
+  // One dialog at a time. A dialog asked for while another is open waits
+  // its turn; it used to replace the open one, whose question then never
+  // got an answer.
+  const queueRef = useRef([]);
+  const shownRef = useRef(null);
+  // A dialog that takes the place of another, or appears on its own while
+  // the user is busy, ignores clicks for a moment: the second click of a
+  // double-click, or a click already on its way to something else, must not
+  // answer a question the user has not read.
+  const readyAtRef = useRef(0);
+  const SETTLE_MS = 400;
+
+  const showNext = useCallback((afterAnother = false) => {
+    const next = queueRef.current.shift() || null;
+    shownRef.current = next;
+    readyAtRef.current = next && (afterAnother || next.requireChoice) ? Date.now() + SETTLE_MS : 0;
+    if (next) {
+      setInputValue(next.defaultValue || '');
+      setValidationError('');
+    }
+    setDialog(next);
+  }, []);
 
   const open = useCallback((config) => new Promise((resolve) => {
-    setInputValue(config.defaultValue || '');
-    setValidationError('');
-    setDialog({ ...config, resolve });
-  }), []);
+    queueRef.current.push({ ...config, resolve });
+    if (!shownRef.current) showNext();
+  }), [showNext]);
 
   const api = useMemo(() => ({
     prompt: (config) => open({ type: 'prompt', confirmLabel: 'Continue', ...config }),
@@ -30,19 +52,19 @@ export function DialogProvider({ children }) {
   }), [open]);
 
   const close = useCallback((value) => {
-    setDialog((current) => {
-      current?.resolve(value);
-      return null;
-    });
-  }, []);
+    const current = shownRef.current;
+    if (!current) return;
+    current.resolve(value);
+    showNext(true);
+  }, [showNext]);
 
   const cancel = useCallback(() => {
-    if (!dialog) return;
+    if (!dialog || Date.now() < readyAtRef.current) return;
     close(dialog.type === 'confirm' ? false : dialog.type === 'prompt' ? null : undefined);
   }, [close, dialog]);
 
   const submit = useCallback(() => {
-    if (!dialog) return;
+    if (!dialog || Date.now() < readyAtRef.current) return;
     if (dialog.type === 'prompt') {
       const value = inputValue.trim();
       if (dialog.required !== false && !value) {
@@ -64,6 +86,15 @@ export function DialogProvider({ children }) {
 
   useEffect(() => {
     if (!dialog) return undefined;
+    if (dialog.requireChoice) {
+      // It appeared on its own, perhaps mid-sentence: a key meant for the
+      // text must not answer it. Typing stops here; the buttons decide.
+      const before = document.activeElement;
+      sectionRef.current?.focus();
+      return () => {
+        if (before && before.isConnected && typeof before.focus === 'function') before.focus();
+      };
+    }
     const onKey = (event) => {
       if (event.key === 'Escape') cancel();
       if (event.key === 'Enter' && (dialog.type !== 'prompt' || !event.shiftKey)) {
@@ -88,12 +119,14 @@ export function DialogProvider({ children }) {
       {children}
       {dialog && (
         <div className="fixed inset-0 z-[200] flex items-center justify-center p-4" role="presentation">
-          <div className="absolute inset-0 bg-well/75 backdrop-blur-sm" onClick={cancel} />
+          <div className="absolute inset-0 bg-well/75 backdrop-blur-sm" onClick={dialog.requireChoice ? undefined : cancel} />
           <section
+            ref={sectionRef}
+            tabIndex={-1}
             role="dialog"
             aria-modal="true"
             aria-labelledby="texowl-dialog-title"
-            className="relative w-full max-w-md overflow-hidden rounded-2xl border border-line bg-panel shadow-2xl"
+            className="relative w-full max-w-md overflow-hidden rounded-2xl border border-line bg-panel shadow-2xl outline-none"
           >
             <div className={`h-1 w-full ${danger ? 'bg-danger' : warning ? 'bg-warn' : 'bg-accent'}`} />
             <div className="p-6">
@@ -109,14 +142,16 @@ export function DialogProvider({ children }) {
                     <p className="mt-1.5 whitespace-pre-line text-sm leading-5 text-muted">{dialog.message}</p>
                   )}
                 </div>
-                <button
-                  onClick={cancel}
-                  aria-label="Close dialog"
-                  title="Close"
-                  className="rounded-lg p-1.5 text-muted transition-colors hover:bg-sel hover:text-ink"
-                >
-                  <X size={17} />
-                </button>
+                {!dialog.requireChoice && (
+                  <button
+                    onClick={cancel}
+                    aria-label="Close dialog"
+                    title="Close"
+                    className="rounded-lg p-1.5 text-muted transition-colors hover:bg-sel hover:text-ink"
+                  >
+                    <X size={17} />
+                  </button>
+                )}
               </div>
 
               {dialog.type === 'prompt' && (

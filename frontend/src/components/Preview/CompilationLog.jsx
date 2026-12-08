@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { visibleLogEntries } from './logEntries.js';
 
 // One line of the compile log. Entries with a project file and a line are
 // buttons that open the file at that line.
@@ -31,6 +32,15 @@ function LogEntry({ log, onJump }) {
 }
 
 export default function CompilationLog({ logs, onJump }) {
+  // A log of thousands of warnings is cut short (errors are always kept);
+  // "Show all" draws the rest. A new compile starts cut short again.
+  const [showAll, setShowAll] = useState(false);
+  useEffect(() => { setShowAll(false); }, [logs]);
+  const { entries, hidden } = useMemo(
+    () => (showAll ? { entries: logs || [], hidden: 0 } : visibleLogEntries(logs)),
+    [logs, showAll],
+  );
+
   if (!logs || logs.length === 0) return null;
 
   return (
@@ -39,9 +49,21 @@ export default function CompilationLog({ logs, onJump }) {
         Compilation Log
       </h4>
       <ul className="space-y-1 pb-4">
-        {logs.map((log, i) => (
+        {entries.map((log, i) => (
           <LogEntry key={i} log={log} onJump={onJump} />
         ))}
+        {hidden > 0 && (
+          <li className="text-muted">
+            {hidden.toLocaleString()} more {hidden === 1 ? 'message is' : 'messages are'} not shown.{' '}
+            <button
+              type="button"
+              onClick={() => setShowAll(true)}
+              className="underline decoration-dotted underline-offset-2 hover:text-ink cursor-pointer"
+            >
+              Show all {logs.length.toLocaleString()}
+            </button>
+          </li>
+        )}
       </ul>
     </div>
   );

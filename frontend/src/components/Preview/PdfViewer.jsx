@@ -7,6 +7,8 @@ import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { ZoomIn, ZoomOut, MoveHorizontal, Download } from 'lucide-react';
 
+import { destinationHeight, linkAreas } from './pdfLinks.js';
+
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 const MIN_SCALE = 0.1;
@@ -49,8 +51,18 @@ function useDevicePixelRatio() {
  * otherwise the wrapper keeps its exact size as a placeholder, so a
  * 200-page thesis costs 200 empty divs, not 200 canvases.
  */
-function PdfPage({ page, scale, dpr = 1, visible, highlight, onDoubleClickAt }) {
+function PdfPage({ page, scale, dpr = 1, visible, highlight, onDoubleClickAt, onLink }) {
   const canvasRef = useRef(null);
+  // Links on this page (table of contents, \ref, \cite, web addresses).
+  const [links, setLinks] = useState([]);
+  useEffect(() => {
+    if (!visible) { setLinks([]); return undefined; }
+    let current = true;
+    page.getAnnotations({ intent: 'display' })
+      .then((annotations) => { if (current) setLinks(linkAreas(annotations)); })
+      .catch(() => { /* a page without readable annotations has no links */ });
+    return () => { current = false; };
+  }, [page, visible]);
   const textLayerRef = useRef(null);
   const renderTaskRef = useRef(null);
   const [painted, setPainted] = useState(false);
@@ -140,6 +152,29 @@ function PdfPage({ page, scale, dpr = 1, visible, highlight, onDoubleClickAt }) 
           style={{ pointerEvents: 'all', lineHeight: 1 }}
         />
       )}
+      {/* Link areas sit above the text, like in any PDF viewer. */}
+      {visible && links.map((link, index) => {
+        const [x1, y1, x2, y2] = viewport.convertToViewportRectangle(link.rect);
+        return (
+          <a
+            key={index}
+            href={link.url || '#'}
+            title={link.url || undefined}
+            className="pdf-link absolute"
+            style={{
+              left: Math.min(x1, x2),
+              top: Math.min(y1, y2),
+              width: Math.abs(x2 - x1),
+              height: Math.abs(y2 - y1),
+            }}
+            onClick={(event) => {
+              event.preventDefault();
+              // The second click of a double-click belongs to "go to source".
+              if (event.detail <= 1) onLink?.(link);
+            }}
+          />
+        );
+      })}
       {(!visible || !painted) && (
         <div className="absolute inset-0 flex items-center justify-center text-[11px] font-mono text-black/20 select-none">
           {page.pageNumber}
@@ -191,6 +226,7 @@ const PdfViewer = forwardRef(function PdfViewer(
   const scrollerRef = useRef(null);
   const observerRef = useRef(null);
   const highlightTimer = useRef(null);
+  const linkTimer = useRef(null);
 
   // ---- document loading ----
   useEffect(() => {
@@ -323,6 +359,38 @@ const PdfViewer = forwardRef(function PdfViewer(
   }), [scale]);
 
   useEffect(() => () => clearTimeout(highlightTimer.current), []);
+  useEffect(() => () => clearTimeout(linkTimer.current), []);
+
+  // ---- links in the PDF ----
+  const followLink = async (link) => {
+    if (link.url) {
+      window.open(link.url, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    const pdf = docRef.current;
+    const scroller = scrollerRef.current;
+    if (!pdf || !scroller) return;
+    try {
+      // A named destination ("section.2") is looked up in the document.
+      const destination = typeof link.dest === 'string' ? await pdf.getDestination(link.dest) : link.dest;
+      if (!Array.isArray(destination)) return;
+      const pageIndex = Number.isInteger(destination[0]) ? destination[0] : await pdf.getPageIndex(destination[0]);
+      const page = pages[pageIndex];
+      const el = scroller.querySelector(`[data-page="${pageIndex + 1}"]`);
+      if (!page || !el) return;
+      const height = destinationHeight(destination);
+      const offset = height == null ? 0 : page.getViewport({ scale }).convertToViewportPoint(0, height)[1];
+      scroller.scrollTo({ top: Math.max(0, el.offsetTop + offset - 24), behavior: 'smooth' });
+    } catch (error) {
+      console.error('[PdfViewer] Link target not found:', error);
+    }
+  };
+  // A click follows the link after a moment, unless it turns out to be the
+  // first half of a double-click (which goes to the source instead).
+  const handleLink = (link) => {
+    clearTimeout(linkTimer.current);
+    linkTimer.current = setTimeout(() => followLink(link), 260);
+  };
 
   const handleDoubleClickAt = useCallback((pos) => {
     // Position-based SyncTeX lookup — strictly more reliable than
@@ -392,7 +460,7 @@ const PdfViewer = forwardRef(function PdfViewer(
             Compiling…
           </div>
         )}
-        <div className="flex flex-col items-center min-w-fit">
+        <div className="flex flex-col items-center min-w-fit" onDoubleClick={() => clearTimeout(linkTimer.current)}>
           {pages.map((page) => (
             <PdfPage
               key={page.pageNumber}
@@ -402,6 +470,7 @@ const PdfViewer = forwardRef(function PdfViewer(
               visible={visibleSet.has(page.pageNumber)}
               highlight={highlight?.page === page.pageNumber ? highlight : null}
               onDoubleClickAt={handleDoubleClickAt}
+              onLink={handleLink}
             />
           ))}
         </div>

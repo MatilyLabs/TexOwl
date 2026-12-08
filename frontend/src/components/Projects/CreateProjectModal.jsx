@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   X, Plus, Upload, Github, ChevronRight,
   FileText, Layout, Presentation, GraduationCap, Mail, File,
@@ -7,6 +7,7 @@ import {
 import { TEMPLATES, COMPILERS, DEFAULT_COMPILER } from '../../../../shared/constants.js';
 import { GithubImportStep, ImportResult, UploadImportStep } from './ImportSteps.jsx';
 import LocationPicker from './LocationPicker.jsx';
+import { useEscapeToClose } from '../Common/useEscapeToClose.js';
 
 /**
  * Create Project modal: a blank project from a template, a .zip / .tex
@@ -27,6 +28,10 @@ export default function CreateProjectModal({ isOpen, initialStep = 'select', onC
     if (isOpen) setStep(initialStep);
   }, [isOpen, initialStep]);
 
+  const modalRef = useRef(null);
+  const closeRef = useRef(null);
+  useEscapeToClose(modalRef, () => closeRef.current?.(), isOpen);
+
   if (!isOpen) return null;
 
   const resetAndClose = () => {
@@ -37,6 +42,7 @@ export default function CreateProjectModal({ isOpen, initialStep = 'select', onC
     setLocation(null);
     onClose();
   };
+  closeRef.current = resetAndClose;
 
   const handleCreateBlank = async () => {
     if (!projectName.trim()) return;
@@ -105,7 +111,13 @@ export default function CreateProjectModal({ isOpen, initialStep = 'select', onC
       />
 
       {/* Modal Container */}
-      <div className="relative w-full max-w-4xl bg-panel border border-line rounded-3xl shadow-2xl shadow-black/40 overflow-hidden flex flex-col md:flex-row">
+      <div
+        ref={modalRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="New project"
+        className="relative w-full max-w-4xl bg-panel border border-line rounded-3xl shadow-2xl shadow-black/40 overflow-hidden flex flex-col md:flex-row"
+      >
 
         {/* Left Aspect (Decorative Sidebar) */}
         <div className="md:w-1/3 bg-chrome p-8 text-ink flex flex-col justify-between relative overflow-hidden">

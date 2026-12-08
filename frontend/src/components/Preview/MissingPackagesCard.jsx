@@ -44,7 +44,7 @@ export default function MissingPackagesCard({ missingFiles, onRecompile }) {
       })
       .catch((err) => { if (!cancelled) setError(errorMessage(err)); });
     return () => { cancelled = true; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // Runs again when the list of files changes, not on every render.
   }, [files.join('|')]);
 
   const job = useTexJob(jobId, { onDone: (j) => { if (j.status === 'succeeded') onRecompile(); } });

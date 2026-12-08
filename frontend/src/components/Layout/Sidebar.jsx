@@ -465,7 +465,7 @@ export default function Sidebar({
       ];
     }
 
-    const isTex = node.name.endsWith('.tex');
+    const isTex = /\.tex$/i.test(node.name);
     return [
       { label: 'Rename', icon: <Pencil size={14} />, onClick: () => handleRename(node) },
       { label: 'Download', icon: <Download size={14} />, onClick: () => handleDownload(node) },

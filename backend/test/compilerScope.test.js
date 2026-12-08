@@ -93,8 +93,10 @@ test('scoped source injects includeonly after documentclass and can combine draf
   const source = '\\documentclass[12pt]{book}\n\\usepackage{graphicx}\n\\begin{document}Body\\end{document}\n';
   const generated = compiler.createScopedSource(source, 'chapters/literature-review', { draft: true });
 
-  assert.ok(generated.startsWith('\\PassOptionsToPackage{draft}{graphicx}\n\\documentclass[12pt]{book}'));
-  assert.ok(generated.includes('\\documentclass[12pt]{book}\n\\includeonly{chapters/literature-review}\n\\usepackage'));
+  assert.ok(generated.startsWith('\\PassOptionsToPackage{draft}{graphicx}\\documentclass[12pt]{book}'));
+  assert.ok(generated.includes('\\documentclass[12pt]{book}\\includeonly{chapters/literature-review}\n\\usepackage'));
+  // Nothing is added on a line of its own: errors keep their line numbers.
+  assert.equal(generated.split('\n').length, source.split('\n').length);
   assert.ok(generated.endsWith('\\begin{document}Body\\end{document}\n'));
 });
 
@@ -103,7 +105,8 @@ test('scoped injection keeps the correct source position after leading comments'
   const generated = compiler.createScopedSource(source, 'parts/results');
 
   assert.ok(generated.startsWith('% a long commented \\documentclass{wrong}\n% second comment\n'));
-  assert.ok(generated.includes('\\documentclass{report}\n\\includeonly{parts/results}\n\\begin{document}'));
+  assert.ok(generated.includes('\\documentclass{report}\\includeonly{parts/results}\n\\begin{document}'));
+  assert.equal(generated.split('\n').length, source.split('\n').length);
 });
 
 test('input-scoped source keeps preamble/shared inputs and masks structural siblings', () => {
@@ -144,7 +147,8 @@ test('a part leaves out the other kind of part too (\\include and \\input mixed)
   const includeOnly = compiler.createScopedSource(source, { kind: 'include', includeToken: 'chap/one', inputTokens });
   assert.ok(includeOnly.includes('\\includeonly{chap/one}'));
   assert.ok(!includeOnly.includes('\\input{sec/three}'), 'the \\input part is left out');
-  assert.equal(includeOnly.split('\n').length, source.split('\n').length + 1);
+  assert.equal(includeOnly.split('\n').length, source.split('\n').length);
+  assert.equal(inputOnly.split('\n').length, source.split('\n').length);
 });
 
 test('each scope and graphics mode has independent output state', () => {

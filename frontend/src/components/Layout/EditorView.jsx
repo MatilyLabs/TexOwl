@@ -4,11 +4,13 @@ import SplitPane from './SplitPane.jsx';
 import Sidebar from './Sidebar.jsx';
 import LatexEditor from '../Editor/LatexEditor.jsx';
 import EditorToolbar from '../Editor/EditorToolbar.jsx';
+import { countWords } from '../Editor/wordCount.js';
 import PdfViewer from '../Preview/PdfViewer.jsx';
 import CompilationLog from '../Preview/CompilationLog.jsx';
 import MissingPackagesCard from '../Preview/MissingPackagesCard.jsx';
 import api from '../../services/api.js';
 import { editorClientId, projectFileUrl } from '../../services/files.js';
+import { createSaveTracker, createUnsavedStorage } from '../../services/saveTracker.js';
 import { Menu, FileCode, Search, History, Settings, X } from 'lucide-react';
 import ProjectSettingsModal from '../Projects/ProjectSettingsModal.jsx';
 import { useSettingsStore } from '../../store/settingsStore.js';
@@ -35,62 +37,6 @@ function getFileType(filePath) {
   if (ext === '.eps') return 'eps'; // browsers cannot draw PostScript
   if (ext === '.otf' || ext === '.ttf') return 'font'; // used by fontspec at compile time
   return 'text';
-}
-
-// Edits not yet on disk, kept in the browser per project:
-// { [path]: { content, baseVersion } }. See persistFailedSaves.
-// Several windows of one project share the entry, so each window only ever
-// adds or removes the paths it kept itself (`owned`), never the others'.
-const unsavedKey = (projectId) => `texowl-unsaved:${projectId}`;
-const isFilePath = (path) => typeof path === 'string' && path !== '' && path !== 'null' && path !== 'undefined';
-
-function readUnsaved(projectId) {
-  try {
-    const value = JSON.parse(localStorage.getItem(unsavedKey(projectId)) || '{}');
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
-    return Object.fromEntries(Object.entries(value).filter(
-      ([path, entry]) => isFilePath(path) && typeof entry?.content === 'string',
-    ));
-  } catch {
-    return {};
-  }
-}
-
-function writeUnsaved(projectId, entries) {
-  try {
-    if (Object.keys(entries).length > 0) localStorage.setItem(unsavedKey(projectId), JSON.stringify(entries));
-    else localStorage.removeItem(unsavedKey(projectId));
-  } catch { /* storage full or blocked: the in-memory retry still runs */ }
-}
-
-/**
- * Make the kept edits of this window match `unsaved` (Map path ->
- * { content, baseVersion }): paths it kept before and no longer has are
- * removed; other windows' paths are left alone.
- */
-function keepUnsaved(projectId, unsaved, owned) {
-  const entries = readUnsaved(projectId);
-  for (const path of owned) if (!unsaved.has(path)) delete entries[path];
-  owned.clear();
-  for (const [path, entry] of unsaved) {
-    if (!isFilePath(path)) continue;
-    entries[path] = { content: entry.content, baseVersion: entry.baseVersion ?? null };
-    owned.add(path);
-  }
-  writeUnsaved(projectId, entries);
-}
-
-/** The project is gone: nothing kept for it can be saved anywhere. */
-function dropAllUnsaved(projectId) {
-  writeUnsaved(projectId, {});
-}
-
-/** The disk has this text now: stop keeping it. */
-function forgetUnsaved(projectId, path, content) {
-  const entries = readUnsaved(projectId);
-  if (entries[path]?.content !== content) return;
-  delete entries[path];
-  writeUnsaved(projectId, entries);
 }
 
 export default function EditorView() {
@@ -136,7 +82,10 @@ export default function EditorView() {
 
   const editorApiRef = useRef(null);
   const pdfViewerRef = useRef(null);
-  const historyGenerationRef = useRef(0);
+  // The project's history generation, once the server has told it (null
+  // until then: a save sent before carries none, so the server cannot take
+  // another project's number for an out-of-date one).
+  const historyGenerationRef = useRef(null);
 
   const refreshCompletionIndex = useCallback(async () => {
     try {
@@ -164,10 +113,121 @@ export default function EditorView() {
   // failed load, so that text is never saved under another file's name.
   const contentPathRef = useRef(null);
 
+  // Auto-save. Every edit is tracked until the disk has it by one save
+  // tracker per project (services/saveTracker.js). The editor tells it what
+  // happens (typed, file loaded, renamed, leaving...) and shows what it
+  // reports; no other code here decides whether an edit may be forgotten.
+  const [lastSaved, setLastSaved] = useState(null);
+  // Set while an edit could not be written to disk; cleared once it lands.
+  const [saveProblem, setSaveProblem] = useState(null);
+  const trackerRef = useRef(null);
+  const saveEventsRef = useRef({}); // what to do when the tracker reports; set further down
+  const socketRef = useRef(null); // { ws, replies: Map(seq -> resolve) }
+  useEffect(() => {
+    const failed = (status, message) => ({
+      type: 'failed',
+      status,
+      message: message || 'TexOwl could not reach its local server.',
+    });
+    // The server's answer to a save over HTTP, as the tracker expects it.
+    const outcomeOf = (status, data) => {
+      if (status >= 200 && status < 300) return { type: 'saved', version: data?.version };
+      if (status === 409 && data?.conflict) return { type: 'conflict', reason: data.conflict, version: data.version };
+      return failed(status, data?.message);
+    };
+
+    const transport = async (request, { http, keepalive }) => {
+      const body = {
+        content: request.content,
+        baseVersion: request.baseVersion,
+        clientId: editorClientId,
+        force: request.force,
+        // "Keep my version": the version of the file it replaces.
+        overVersion: request.overVersion,
+      };
+      const url = projectFileUrl(id, request.path);
+      if (keepalive) {
+        // The page may be closing: a normal request can be cut off, one with
+        // keepalive is finished by the browser (for bodies up to about 64 KB,
+        // counted in bytes: accented and non-Latin text takes more than one
+        // per character).
+        const text = JSON.stringify(body);
+        if (new TextEncoder().encode(text).length < 60000) {
+          let res = null;
+          try {
+            res = await fetch(`${api.defaults.baseURL}${url}`, {
+              method: 'PUT',
+              keepalive: true,
+              headers: { 'Content-Type': 'application/json', 'X-TexOwl': '1' },
+              body: text,
+            });
+          } catch { /* refused by the browser: sent the normal way below */ }
+          if (res) return outcomeOf(res.status, await res.json().catch(() => null));
+        }
+      }
+      // Autosaves use the socket when it is open. A forced save goes over
+      // HTTP: the server then keeps the text it replaces in History.
+      const link = socketRef.current;
+      if ((!http || keepalive) && !request.force && link?.ws.readyState === WebSocket.OPEN) {
+        link.ws.send(JSON.stringify({
+          type: 'save',
+          projectId: id,
+          path: request.path,
+          seq: request.seq,
+          generation: historyGenerationRef.current ?? undefined,
+          ...body,
+        }));
+        return new Promise((resolve) => link.replies.set(request.seq, resolve));
+      }
+      try {
+        const res = await api.put(url, body);
+        return outcomeOf(res.status, res.data);
+      } catch (error) {
+        return error.response ? outcomeOf(error.response.status, error.response.data) : failed();
+      }
+    };
+
+    const readFile = async (path) => {
+      try {
+        const res = await api.get(projectFileUrl(id, path));
+        return typeof res.data?.data === 'string'
+          ? { found: true, content: res.data.data, version: res.data.version }
+          : { found: false };
+      } catch (error) {
+        // No such file (or a folder has its name now).
+        if (error.response && [400, 404].includes(error.response.status)) return { found: false };
+        throw error; // the server is not reachable
+      }
+    };
+
+    const report = (name) => (payload) => saveEventsRef.current[name]?.(payload);
+    const tracker = createSaveTracker({
+      transport,
+      readFile,
+      storage: createUnsavedStorage(id),
+      onStatus: report('onStatus'),
+      onSaved: report('onSaved'),
+      onConflict: report('onConflict'),
+      onRefused: report('onRefused'),
+      onStale: report('onStale'),
+      onNotFound: report('onNotFound'),
+    });
+    trackerRef.current = tracker;
+    return () => {
+      // Closing or switching project: unsaved text is kept in the browser and
+      // sent once more; the next window of this project takes over from there.
+      tracker.detach();
+      if (trackerRef.current === tracker) trackerRef.current = null;
+      setSaveProblem(null); // a problem of this project is not the next one's
+    };
+  }, [id]);
+
   // Load project metadata (main_file, compiler, name)
   useEffect(() => {
+    let current = true; // false once another project was opened in this view
     api.get(`/projects/${id}`)
       .then((res) => {
+        if (!current) return;
         const proj = res.data.data;
         setProject(proj);
         setProjectLoadError(null);
@@ -178,20 +238,33 @@ export default function EditorView() {
         const wanted = typeof location.state?.file === 'string' ? location.state.file : null;
         setActiveFile(wanted || main);
         setOpenTabs([...new Set([main, wanted].filter(Boolean))]);
-        restoreKeptEdits(); // only once the project is known to exist
+        // Edits an earlier window of this project kept in the browser; only
+        // once the project is known to exist.
+        trackerRef.current?.restore();
       })
       .catch((error) => {
-        if (error.response?.status === 404) dropAllUnsaved(id);
+        if (!current) return;
+        // The project is gone: nothing kept for it can be saved anywhere.
+        if (error.response?.status === 404) trackerRef.current?.abandon();
         setProjectLoadError(error.response?.status === 404
           ? 'This project does not exist. It may have been deleted, or the link is out of date.'
           : (error.response?.data?.message || 'TexOwl could not open this project. Check that TexOwl is running, then try again.'));
       });
+    return () => { current = false; };
   }, [id]);
 
   useEffect(() => {
+    let current = true; // false once another project was opened in this view
+    historyGenerationRef.current = null; // the last project's number is not this one's
     api.get(`/projects/${id}/history/state`)
-      .then((res) => { historyGenerationRef.current = res.data.data.generation || 0; })
+      .then((res) => {
+        // A save may have told the generation already; that one is newer.
+        if (current && historyGenerationRef.current == null) {
+          historyGenerationRef.current = res.data.data.generation || 0;
+        }
+      })
       .catch((error) => console.error('Failed to initialize project history', error));
+    return () => { current = false; };
   }, [id]);
 
   const refreshCompileScopes = useCallback(async () => {
@@ -234,7 +307,9 @@ export default function EditorView() {
       if (isFolder && t.startsWith(oldPath + '/')) return newPath + t.slice(oldPath.length);
       return t === oldPath ? newPath : t;
     };
-    remapSavePaths(mapPath);
+    // Edits not yet on disk follow the rename, so they are never written
+    // back under the old name (which would recreate the old file).
+    trackerRef.current?.rename(mapPath);
     activeFileRef.current = mapPath(activeFileRef.current);
     if (contentPathRef.current) contentPathRef.current = mapPath(contentPathRef.current);
     setOpenTabs((tabs) => tabs.map(mapPath));
@@ -248,7 +323,7 @@ export default function EditorView() {
   // newMain: the main document the server chose when the old one was deleted.
   const handleFileDeleted = (path, isFolder, newMain) => {
     const gone = (t) => t === path || (isFolder && t.startsWith(path + '/'));
-    dropSavesFor(gone);
+    trackerRef.current?.drop(gone); // edits of a deleted file have nowhere to go
     let main = project?.main_file;
     if (newMain !== undefined || (main && gone(main))) {
       main = newMain || null;
@@ -293,59 +368,10 @@ export default function EditorView() {
     }
   };
 
-  // Auto-save mechanisms
-  const [lastSaved, setLastSaved] = useState(null);
-  // Set while an edit could not be written to disk; cleared once it lands.
-  const [saveProblem, setSaveProblem] = useState(null);
-  const wsRef = useRef(null);
-  const saveTimeoutRef = useRef(null);
-  // An edit still waiting for its autosave: { path, content }
-  const pendingSaveRef = useRef(null);
-  // Version of the open file as this window last loaded or saved it; the
-  // server refuses a save when the file changed elsewhere since then.
-  const fileVersionRef = useRef({ path: null, version: null });
-  // While the "changed elsewhere" question is open, edits are held back.
-  const conflictOpenRef = useRef(false);
-  const conflictHandlerRef = useRef(null);
-  const lastSentRef = useRef(null); // { path, content } of the last save sent
-  // Every save is tracked until the server confirms it. One that fails, or
-  // gets no reply, keeps its text in failedSavesRef and is retried until it
-  // lands; the toolbar says "Not saved" meanwhile. Nothing is dropped silently.
-  const inFlightRef = useRef(new Map()); // seq -> { path, content, baseVersion, timer }
-  const failedSavesRef = useRef(new Map()); // path -> { content, seq, baseVersion }
-  const saveSeqRef = useRef(0);
-  const retryRef = useRef({ timer: null, delay: 2000 });
-
-  // Version of `path` an edit is based on: the open file's loaded version.
-  const currentBaseVersion = (path) => (
-    fileVersionRef.current.path === path ? (fileVersionRef.current.version ?? undefined) : undefined
-  );
-
-  const saveBody = (path, content, extra = {}) => ({
-    content,
-    baseVersion: currentBaseVersion(path),
-    clientId: editorClientId,
-    ...extra,
-  });
-
-  // Edits not on disk are also kept in the browser, so a reload (or a
-  // backend that is down while the window closes) does not lose them.
-  const ownedUnsavedRef = useRef(new Set()); // paths this window keeps (see keepUnsaved)
-  const persistFailedSaves = () => {
-    keepUnsaved(id, failedSavesRef.current, ownedUnsavedRef.current);
-  };
-
   // The project was deleted (elsewhere) while open: its edits have nowhere
-  // to go. Stop retrying, forget them, and say what happened.
+  // to go. Forget them and say what happened.
   const projectGone = () => {
-    for (const entry of inFlightRef.current.values()) clearTimeout(entry.timer);
-    inFlightRef.current = new Map();
-    failedSavesRef.current = new Map();
-    discardPendingSave();
-    clearTimeout(retryRef.current.timer);
-    retryRef.current.timer = null;
-    ownedUnsavedRef.current.clear();
-    dropAllUnsaved(id);
+    trackerRef.current?.abandon();
     setSaveProblem(null);
     setProject(null);
     setProjectLoadError('This project was deleted, so the editor closed it. It may have been deleted in another window.');
@@ -358,229 +384,10 @@ export default function EditorView() {
     });
   };
 
-  // Text of `path` that is newer than the disk: a save still on its way or
-  // one that failed. A file opened again shows this, not the older disk text.
-  const unsavedTextFor = (path) => {
-    let latest = null;
-    const failed = failedSavesRef.current.get(path);
-    if (failed) latest = failed;
-    for (const [seq, entry] of inFlightRef.current) {
-      if (entry.path === path && (!latest || seq > latest.seq)) latest = { ...entry, seq };
-    }
-    return latest;
-  };
-
-  const noteSaved = (path, version) => {
-    if (version && fileVersionRef.current.path === path) fileVersionRef.current.version = version;
-  };
-
-  // Save over HTTP. A 409 means the file changed elsewhere: ask what to do.
-  const putFile = async (path, content, extra = {}) => {
-    try {
-      const res = await api.put(projectFileUrl(id, path), saveBody(path, content, extra));
-      noteSaved(path, res.data?.version);
-      return res;
-    } catch (err) {
-      if (err.response?.status === 409 && err.response.data?.conflict) {
-        conflictHandlerRef.current?.({ path, content, reason: err.response.data.conflict });
-      }
-      throw err;
-    }
-  };
-
-  const settleSave = (seq) => {
-    const entry = inFlightRef.current.get(seq);
-    if (!entry) return null;
-    clearTimeout(entry.timer);
-    inFlightRef.current.delete(seq);
-    return entry;
-  };
-
-  const scheduleRetry = () => {
-    const retry = retryRef.current;
-    if (retry.timer) return;
-    retry.timer = setTimeout(() => {
-      retry.timer = null;
-      retry.delay = Math.min(retry.delay * 2, 30000);
-      retryFailedSaves();
-    }, retry.delay);
-  };
-
-  // An edit that is not on disk: keep its text (unless a newer edit of the
-  // same file is already on its way) and try again later.
-  const rememberFailedSave = (seq, path, content, message, baseVersion) => {
-    const failed = failedSavesRef.current.get(path);
-    const newerPending = pendingSaveRef.current?.path === path;
-    const newerInFlight = [...inFlightRef.current.entries()].some(([s, e]) => e.path === path && s > seq);
-    if (!(failed && failed.seq > seq) && !newerPending && !newerInFlight) {
-      failedSavesRef.current.set(path, { content, seq, baseVersion });
-      persistFailedSaves();
-    }
-    setSaveProblem(message || 'TexOwl could not write the file.');
-    scheduleRetry();
-  };
-
-  const saveFailed = (seq, path, content, message) => {
-    const entry = settleSave(seq);
-    rememberFailedSave(seq, path, content, message, entry?.baseVersion);
-  };
-
-  // A save reached the disk: an older failed save of that file is superseded.
-  const saveLanded = (seq, path) => {
-    settleSave(seq);
-    const failed = failedSavesRef.current.get(path);
-    if (failed && failed.seq <= seq) failedSavesRef.current.delete(path);
-    // Also drops a copy kept while leaving: the disk now has newer text.
-    persistFailedSaves();
-    if (failedSavesRef.current.size === 0) {
-      setSaveProblem(null);
-      retryRef.current.delay = 2000;
-    }
-    if (path === activeFileRef.current) setLastSaved(new Date().toISOString());
-  };
-
-  // The server refused the save as a conflict; the conflict dialog takes over.
-  const saveRefused = (seq, path) => {
-    settleSave(seq);
-    failedSavesRef.current.delete(path);
-    persistFailedSaves();
-    if (failedSavesRef.current.size === 0) setSaveProblem(null);
-  };
-
-  // Send one save now: over the socket when it is open, else over HTTP.
-  // Resolves once the outcome is known for HTTP saves (socket saves report
-  // back through onmessage). `baseVersion` overrides the open file's version
-  // (a retried edit keeps the version it was made on).
-  const sendSave = (path, content, { http = false, baseVersion } = {}) => {
-    if (!isFilePath(path)) return Promise.resolve(); // no file open: nothing to save
-    // Refused as too large before: try again only once the text is shorter.
-    const refusedLength = tooLargeRef.current.get(path);
-    if (refusedLength != null) {
-      if (content.length >= refusedLength) return Promise.resolve();
-      tooLargeRef.current.delete(path);
-    }
-    const seq = ++saveSeqRef.current;
-    const base = baseVersion !== undefined ? (baseVersion ?? undefined) : currentBaseVersion(path);
-    lastSentRef.current = { path, content };
-    const timer = setTimeout(() => {
-      if (inFlightRef.current.has(seq)) saveFailed(seq, path, content, 'TexOwl did not confirm the save.');
-    }, 10000);
-    inFlightRef.current.set(seq, { path, content, baseVersion: base, timer });
-    const ws = wsRef.current;
-    if (!http && ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({
-        type: 'save',
-        projectId: id,
-        path,
-        seq,
-        generation: historyGenerationRef.current,
-        ...saveBody(path, content, { baseVersion: base }),
-      }));
-      return Promise.resolve();
-    }
-    return putFile(path, content, { baseVersion: base }).then(
-      () => saveLanded(seq, path),
-      (err) => {
-        const status = err.response?.status;
-        if (status === 409 && err.response.data?.conflict) saveRefused(seq, path);
-        else if (status === 413) saveTooLarge(seq, path, err.response?.data?.message);
-        else {
-          saveFailed(seq, path, content, err.response?.data?.message || 'TexOwl could not reach its local server.');
-          if (status === 404) checkProjectStillExists();
-        }
-      },
-    );
-  };
-
-  // The server never accepts this text (over the size limit): retrying cannot
-  // help, so say so once instead of showing "Not saved" forever.
-  const tooLargeRef = useRef(new Map()); // path -> length of the refused text
-  const saveTooLarge = (seq, path, message) => {
-    const entry = inFlightRef.current.get(seq);
-    const alreadyTold = tooLargeRef.current.has(path);
-    tooLargeRef.current.set(path, entry?.content?.length ?? 0);
-    saveRefused(seq, path);
-    if (alreadyTold) return;
-    dialog.alert({
-      title: `${path.split('/').pop()} is too large to save`,
-      message: `${message || 'This file is larger than TexOwl can save.'} Changes to this file are not saved. `
-        + 'Make it smaller (for example, split it into files joined with \\input), or edit it in another program.',
-      tone: 'danger',
-    });
-  };
-
-  function retryFailedSaves() {
-    if (conflictOpenRef.current) { scheduleRetry(); return; }
-    for (const [path, { content, baseVersion }] of failedSavesRef.current) {
-      sendSave(path, content, { http: true, baseVersion: baseVersion ?? null });
-    }
-  }
-
-  // Write a waiting edit right away (switching or closing a file, leaving).
-  const flushPendingSave = () => {
-    const pending = pendingSaveRef.current;
-    if (saveTimeoutRef.current) { clearTimeout(saveTimeoutRef.current); saveTimeoutRef.current = null; }
-    if (!pending || conflictOpenRef.current) return;
-    pendingSaveRef.current = null;
-    sendSave(pending.path, pending.content);
-  };
-
-  // Before a file is renamed, moved or deleted (or the app updates): write the
-  // waiting edit under its current name and wait, briefly, for saves in flight.
-  const flushBeforeFileChange = async () => {
-    const pending = pendingSaveRef.current;
-    if (saveTimeoutRef.current) { clearTimeout(saveTimeoutRef.current); saveTimeoutRef.current = null; }
-    if (pending && !conflictOpenRef.current) {
-      pendingSaveRef.current = null;
-      await sendSave(pending.path, pending.content, { http: true });
-    }
-    const until = Date.now() + 4000;
-    while (inFlightRef.current.size > 0 && Date.now() < until) {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-  };
-
-  // Drop a waiting edit (the project was restored or reloaded from disk).
-  const discardPendingSave = () => {
-    if (saveTimeoutRef.current) { clearTimeout(saveTimeoutRef.current); saveTimeoutRef.current = null; }
-    pendingSaveRef.current = null;
-  };
-
-  // Paths of edits not yet on disk follow a rename or move, so they are never
-  // written back under the old name (which would recreate the old file).
-  const remapSavePaths = (mapPath) => {
-    if (pendingSaveRef.current) pendingSaveRef.current = { ...pendingSaveRef.current, path: mapPath(pendingSaveRef.current.path) };
-    if (fileVersionRef.current.path) fileVersionRef.current = { ...fileVersionRef.current, path: mapPath(fileVersionRef.current.path) };
-    const failed = [...failedSavesRef.current.entries()];
-    failedSavesRef.current = new Map(failed.map(([path, entry]) => [mapPath(path), entry]));
-    for (const entry of inFlightRef.current.values()) entry.path = mapPath(entry.path);
-    persistFailedSaves();
-  };
-
-  // Edits of a deleted file have nowhere to go.
-  const dropSavesFor = (gone) => {
-    if (pendingSaveRef.current && gone(pendingSaveRef.current.path)) discardPendingSave();
-    for (const path of [...failedSavesRef.current.keys()]) if (gone(path)) failedSavesRef.current.delete(path);
-    persistFailedSaves();
-    if (failedSavesRef.current.size === 0) setSaveProblem(null);
-  };
-
-  // Edits kept in the browser by an earlier window of this project (reload,
-  // crash, backend down while closing): send them again once the project is
-  // known to exist. A copy that did reach the disk is written once more,
-  // unchanged. This window then keeps them (another window may also send
-  // them; the same text twice is harmless).
-  function restoreKeptEdits() {
-    const kept = readUnsaved(id);
-    const paths = Object.keys(kept);
-    if (paths.length === 0) return;
-    for (const path of paths) {
-      if (failedSavesRef.current.has(path)) continue;
-      failedSavesRef.current.set(path, { content: kept[path].content, seq: 0, baseVersion: kept[path].baseVersion ?? null });
-      ownedUnsavedRef.current.add(path);
-    }
-    retryFailedSaves();
-  }
+  // Before a file is renamed, moved or deleted (or the app updates): write
+  // what is waiting under its current name and wait, briefly, for saves on
+  // their way.
+  const flushBeforeFileChange = () => trackerRef.current?.whenSettled(4000) ?? Promise.resolve();
 
   useEffect(() => {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -591,53 +398,43 @@ export default function EditorView() {
     const connect = () => {
       if (disposed) return;
       const ws = new WebSocket(wsUrl);
+      // Saves sent over this socket that wait for their reply: seq -> resolve.
+      const replies = new Map();
+      const answer = (seq, outcome) => {
+        const resolve = replies.get(seq);
+        replies.delete(seq);
+        resolve?.(outcome);
+      };
       ws.onmessage = (event) => {
-        const data = JSON.parse(event.data);
+        let data;
+        try { data = JSON.parse(event.data); } catch { return; }
         if (data.type === 'saved') {
-          noteSaved(data.path, data.version);
-          saveLanded(data.seq, data.path);
+          answer(data.seq, { type: 'saved', version: data.version, socket: true, generation: data.generation });
         }
-        if (data.type === 'error' && inFlightRef.current.has(data.seq)) {
-          const entry = inFlightRef.current.get(data.seq);
-          saveFailed(data.seq, entry.path, entry.content, data.message);
-        }
-        if (data.type === 'conflict') {
-          saveRefused(data.seq, data.path);
-          conflictHandlerRef.current?.(data);
-        }
-        if (data.type === 'saved' && data.path === activeFileRef.current) {
-          if (data.generation != null) historyGenerationRef.current = data.generation;
-          autoCompileRef.current?.();
-        }
-        if (data.type === 'stale') {
-          // Deliberately rejected: the edit belonged to a restored-away version.
-          saveRefused(data.seq, data.path);
-          historyGenerationRef.current = data.generation;
-          discardPendingSave();
-          setProjectContentVersion((version) => version + 1);
-          dialog.alert({
-            title: 'Project restored in another history action',
-            message: 'A pending edit belonged to the previous project version, so TexOwl safely rejected it and reloaded the restored source.',
-          });
-        }
+        if (data.type === 'error') answer(data.seq, { type: 'failed', message: data.message });
+        if (data.type === 'conflict') answer(data.seq, { type: 'conflict', reason: data.reason, version: data.version });
+        // Deliberately rejected: the edit belonged to a restored-away version.
+        if (data.type === 'stale') answer(data.seq, { type: 'stale', generation: data.generation });
       };
       // Back after a backend restart: write what could not be saved meanwhile.
-      ws.onopen = () => {
-        if (failedSavesRef.current.size > 0) retryFailedSaves();
-      };
-      // Reconnect after a backend restart; otherwise autosave dies silently
+      ws.onopen = () => trackerRef.current?.retryNow();
+      // The socket is gone: saves it never answered count as failed (they
+      // are kept and retried). Reconnect, or autosave would die silently.
       ws.onclose = () => {
+        for (const seq of [...replies.keys()]) {
+          answer(seq, { type: 'failed', message: 'TexOwl lost the connection to its local server.' });
+        }
         if (!disposed) retryTimer = setTimeout(connect, 2000);
       };
-      wsRef.current = ws;
+      socketRef.current = { ws, replies };
     };
     connect();
 
     const handleWordCountReq = () => {
-      const count = contentRef.current.trim().split(/\s+/).filter(Boolean).length;
+      const count = countWords(contentRef.current);
       dialog.alert({
         title: 'Document word count',
-        message: `${count.toLocaleString()} words in the active file.`,
+        message: `${count.toLocaleString()} ${count === 1 ? 'word' : 'words'} in the active file. Commands, comments and maths are not counted.`,
       });
     };
     window.addEventListener('texowl:request-word-count', handleWordCountReq);
@@ -645,7 +442,7 @@ export default function EditorView() {
     return () => {
       disposed = true;
       clearTimeout(retryTimer);
-      wsRef.current?.close(); // legal in any readyState, incl. CONNECTING
+      socketRef.current?.ws.close(); // legal in any readyState, incl. CONNECTING
       window.removeEventListener('texowl:request-word-count', handleWordCountReq);
     };
   }, [dialog, id]);
@@ -668,7 +465,9 @@ export default function EditorView() {
         clearTimeout(autoCompileTimerRef.current);
         autoCompileTimerRef.current = setTimeout(() => {
           if (compilingRef.current) autoCompileAgainRef.current = true;
-          else handleCompile();
+          // The compile of the render current THEN, not of the one that set
+          // this timer two seconds earlier.
+          else headerCompileRef.current?.();
         }, 2000);
       }
       : null;
@@ -680,7 +479,8 @@ export default function EditorView() {
     // Write the edit still waiting for autosave now: it belongs to the file
     // being left (the save carries its own path, so it cannot land on the
     // incoming file).
-    flushPendingSave();
+    trackerRef.current?.flush();
+    let cancelLoad = null;
     const fileType = getFileType(activeFile);
     setLoading(true);
     setLastSaved(null);
@@ -690,24 +490,23 @@ export default function EditorView() {
     if (fileType === 'text') {
       const requested = activeFile;
       // A response for a file the user has already left is dropped: its text
-      // must not appear (and then be saved) under the file now open.
-      const stillWanted = () => activeFileRef.current === requested;
+      // must not appear (and then be saved) under the file now open. The
+      // same for a file of the project open before, whatever its name.
+      let superseded = false;
+      const stillWanted = () => !superseded && activeFileRef.current === requested;
+      cancelLoad = () => { superseded = true; };
       api.get(projectFileUrl(id, requested))
         .then(res => {
           if (!stillWanted()) return;
           contentPathRef.current = requested;
-          // An edit of this file that is not on disk yet (failed, or still on
-          // its way) is what the user last saw: show it, based on the version
-          // it was made on, so further typing builds on it and a change made
+          // Text of this file that is not on disk yet (a save that failed or
+          // is still on its way) is what the user last saw: the tracker hands
+          // that back, so further typing builds on it and a change made
           // elsewhere meanwhile still raises the conflict question.
-          const unsaved = unsavedTextFor(requested);
-          if (unsaved && unsaved.content !== res.data.data) {
-            fileVersionRef.current = { path: requested, version: unsaved.baseVersion ?? res.data.version ?? null };
-            setContent(unsaved.content);
-          } else {
-            fileVersionRef.current = { path: requested, version: res.data.version ?? null };
-            setContent(res.data.data);
-          }
+          const tracker = trackerRef.current;
+          setContent(tracker
+            ? tracker.load(requested, res.data.version ?? null, res.data.data)
+            : res.data.data);
           setLoadKey((key) => key + 1);
         })
         .catch(err => {
@@ -722,35 +521,8 @@ export default function EditorView() {
       setFileSrc(`${api.defaults.baseURL}${projectFileUrl(id, activeFile)}`);
       setLoading(false);
     }
+    return () => cancelLoad?.();
   }, [id, activeFile, projectContentVersion, project]);
-
-  // An edit still waiting for autosave is written when the editor closes or
-  // switches project, so leaving within the autosave delay loses nothing.
-  useEffect(() => () => {
-    const pending = pendingSaveRef.current;
-    discardPendingSave();
-    clearTimeout(retryRef.current.timer);
-    retryRef.current.timer = null;
-    const unsaved = new Map([...failedSavesRef.current].map(([path, entry]) => [path, entry]));
-    // Saves still unanswered: their replies will never reach this project's
-    // view again, so they are written once more like the failed ones.
-    const inFlight = [...inFlightRef.current.entries()].sort(([a], [b]) => a - b);
-    for (const [seq, entry] of inFlight) {
-      clearTimeout(entry.timer);
-      if (!(unsaved.get(entry.path)?.seq > seq)) unsaved.set(entry.path, { ...entry, seq });
-    }
-    inFlightRef.current = new Map();
-    failedSavesRef.current = new Map();
-    if (pending) unsaved.set(pending.path, { content: pending.content, baseVersion: currentBaseVersion(pending.path) });
-    // Kept in the browser until the disk has them (see readUnsaved above).
-    keepUnsaved(id, unsaved, ownedUnsavedRef.current);
-    ownedUnsavedRef.current = new Set(); // the next project starts with none
-    setSaveProblem(null); // a problem of this project is not the next one's
-    for (const [path, entry] of unsaved) {
-      api.put(projectFileUrl(id, path), saveBody(path, entry.content, { baseVersion: entry.baseVersion ?? undefined }))
-        .then(() => forgetUnsaved(id, path, entry.content), () => {});
-    }
-  }, [id]);
 
   // The desktop shell calls this before it stops the backend to install an
   // update (src-tauri/src/main.rs), then waits briefly.
@@ -759,36 +531,21 @@ export default function EditorView() {
     return () => { delete window.texowlBeforeUpdate; };
   });
 
-  // Reloading or closing the window: a normal request may be cut off, so
-  // send the waiting edit with keepalive (or over the socket when large).
+  // Reloading or closing the window. Both events usually fire, and after
+  // "beforeunload" the user may still choose to stay. The tracker keeps
+  // everything unsaved in the browser, sends it, and forgets nothing, so it
+  // does not matter how often or in which order these arrive.
   useEffect(() => {
     const onLeave = (event) => {
+      const tracker = trackerRef.current;
+      if (!tracker) return;
       // Edits that could not be written: ask before the page goes (a reload
       // still keeps them in the browser and sends them again).
-      if (event?.type === 'beforeunload' && failedSavesRef.current.size > 0) {
+      if (event.type === 'beforeunload' && tracker.hasProblem()) {
         event.preventDefault();
         event.returnValue = '';
       }
-      if (conflictOpenRef.current) return;
-      const pending = pendingSaveRef.current;
-      discardPendingSave();
-      const unsaved = new Map([...failedSavesRef.current].map(([path, entry]) => [path, entry]));
-      if (pending) unsaved.set(pending.path, { content: pending.content, baseVersion: currentBaseVersion(pending.path) });
-      keepUnsaved(id, unsaved, ownedUnsavedRef.current);
-      for (const [path, entry] of unsaved) {
-        const text = entry.content;
-        const body = JSON.stringify(saveBody(path, text, { baseVersion: entry.baseVersion ?? undefined }));
-        if (body.length < 60000) {
-          fetch(`${api.defaults.baseURL}${projectFileUrl(id, path)}`, {
-            method: 'PUT',
-            keepalive: true,
-            headers: { 'Content-Type': 'application/json', 'X-TexOwl': '1' },
-            body,
-          }).catch(() => {});
-        } else {
-          sendSave(path, text);
-        }
-      }
+      tracker.leave();
     };
     window.addEventListener('pagehide', onLeave);
     window.addEventListener('beforeunload', onLeave);
@@ -796,34 +553,65 @@ export default function EditorView() {
       window.removeEventListener('pagehide', onLeave);
       window.removeEventListener('beforeunload', onLeave);
     };
-  }, [id]);
+  }, []);
+
+  // The server will never accept this text (over the size limit, a name it
+  // does not save): retrying cannot help, so say so once per file instead of
+  // showing "Not saved" for ever. The text stays in the editor.
+  const refusalsToldRef = useRef(0);
+  const tellRefused = ({ path, status, message }) => {
+    refusalsToldRef.current += 1;
+    const name = path.split('/').pop();
+    return dialog.alert(status === 413 ? {
+      title: `${name} is too large to save`,
+      message: `${message || 'This file is larger than TexOwl can save.'} Changes to this file are not saved. `
+        + 'Make it smaller (for example, split it into files joined with \\input), or edit it in another program.',
+      tone: 'danger',
+    } : {
+      title: `${name} cannot be saved`,
+      message: `${message || 'TexOwl cannot save this file.'} Changes to this file are not saved.`,
+      tone: 'danger',
+    });
+  };
 
   // The server refused a save because the file changed in another window or
-  // program (or was deleted). Ask which version to keep; Escape keeps mine.
-  conflictHandlerRef.current = async ({ path, content, reason }) => {
-    if (conflictOpenRef.current) return;
-    conflictOpenRef.current = true;
-    const pending = pendingSaveRef.current;
-    discardPendingSave();
-    const isOpen = path === activeFileRef.current && contentPathRef.current === path;
-    const sent = lastSentRef.current?.path === path ? lastSentRef.current.content : null;
-    const mine = isOpen ? contentRef.current : (pending?.path === path ? pending.content : (content ?? sent));
-    let loadOther = false;
-    try {
-      loadOther = await dialog.confirm({
-        title: reason === 'deleted' ? `${path} was deleted` : `${path} changed elsewhere`,
-        message: reason === 'deleted'
+  // program (or was deleted), or an edit kept by an earlier window no longer
+  // fits the file. Ask which version to keep. The answer needs a click
+  // (requireChoice): a key pressed while typing must not decide it.
+  const answerConflict = async (tracker, { path, reason, restored }) => {
+    const deleted = reason === 'deleted';
+    let dropMine;
+    if (restored) {
+      const useMine = await dialog.confirm({
+        title: deleted ? `${path} was deleted` : `Unsaved edit of ${path}`,
+        message: deleted
+          ? 'TexOwl kept an edit of this file that was never saved, and the file has been deleted or renamed since. Save your edit as this file again, or discard it.'
+          : 'TexOwl kept an edit of this file that was never saved, and the file has changed since. Use your edit to save it over the file as it is now (that version stays in History), or keep the file as it is and discard your edit.',
+        confirmLabel: deleted ? 'Save my edit' : 'Use my edit',
+        cancelLabel: deleted ? 'Discard my edit' : 'Keep the file as it is',
+        tone: 'warning',
+        requireChoice: true,
+      });
+      dropMine = !useMine;
+    } else {
+      // The main button keeps the typed text: that choice can be undone
+      // (the other version stays in History), dropping the text cannot.
+      const keepMine = await dialog.confirm({
+        title: deleted ? `${path} was deleted` : `${path} changed elsewhere`,
+        message: deleted
           ? 'This file was deleted or renamed outside this window, so your latest edit was not saved. Keep your version to save it again, or close the file.'
           : 'Another window or program changed this file since you opened it, so your latest edit was not saved. Keep your version to save it over theirs (theirs stays in History), or load theirs and drop your unsaved changes.',
-        confirmLabel: reason === 'deleted' ? 'Close the file' : 'Load their version',
-        cancelLabel: 'Keep my version',
-        tone: 'danger',
+        confirmLabel: 'Keep my version',
+        cancelLabel: deleted ? 'Close the file' : 'Load their version',
+        tone: 'warning',
+        requireChoice: true,
       });
-    } finally {
-      conflictOpenRef.current = false;
+      dropMine = !keepMine;
     }
-    if (loadOther) {
-      if (reason === 'deleted') {
+    if (dropMine) {
+      await tracker.resolveConflict(path, 'theirs');
+      if (trackerRef.current !== tracker) return; // another project is open by now
+      if (deleted) {
         handleFileDeleted(path, false);
         setProjectContentVersion((version) => version + 1); // refresh the tree
       } else if (path === activeFileRef.current) {
@@ -831,33 +619,78 @@ export default function EditorView() {
       }
       return;
     }
-    if (mine == null) return;
-    try {
-      await putFile(path, mine, { force: true });
-      if (reason === 'deleted') setProjectContentVersion((version) => version + 1);
-    } catch (err) {
-      if (err.response?.status !== 409) {
-        dialog.alert({ title: 'Document not saved', message: err.response?.data?.message || 'TexOwl could not save the file.', tone: 'danger' });
-      }
+    const outcome = await tracker.resolveConflict(path, 'mine');
+    if (trackerRef.current !== tracker) return;
+    if (outcome?.type === 'saved') {
+      if (deleted) setProjectContentVersion((version) => version + 1); // the file is back in the tree
+    } else if (outcome?.type === 'failed' && !outcome.refused) {
+      // Kept and retried until it lands.
+      await dialog.alert({ title: 'Document not saved', message: outcome.message || 'TexOwl could not save the file.', tone: 'danger' });
     }
+  };
+
+  // One question at a time; conflicts that arrive meanwhile wait their turn.
+  const askingConflictsRef = useRef(false);
+  const askAboutConflicts = async () => {
+    if (askingConflictsRef.current) return;
+    askingConflictsRef.current = true;
+    try {
+      for (;;) {
+        const tracker = trackerRef.current;
+        const conflict = tracker?.conflicts()[0];
+        if (!conflict) break;
+        await answerConflict(tracker, conflict);
+      }
+    } finally {
+      askingConflictsRef.current = false;
+    }
+  };
+
+  // Labels, citations and document parts typed since the last save reach
+  // autocomplete and the compile menu shortly after a save, not only on Ctrl+S.
+  const indexTimerRef = useRef(null);
+  useEffect(() => () => clearTimeout(indexTimerRef.current), []);
+
+  // What the editor does when the save tracker reports something. Set on
+  // every render so the handlers see the current state.
+  saveEventsRef.current = {
+    onStatus: ({ problem }) => setSaveProblem(problem),
+    onSaved: ({ path, socket, generation }) => {
+      if (socket && generation != null) historyGenerationRef.current = generation;
+      if (path === activeFileRef.current) {
+        setLastSaved(new Date().toISOString());
+        // An autosave (not Ctrl+S, not the save a compile starts with).
+        if (socket) autoCompileRef.current?.();
+      }
+      clearTimeout(indexTimerRef.current);
+      indexTimerRef.current = setTimeout(() => saveEventsRef.current.refreshIndexes?.(), 3000);
+    },
+    refreshIndexes: () => {
+      refreshCompletionIndex();
+      refreshCompileScopes();
+    },
+    onConflict: () => { askAboutConflicts(); },
+    onRefused: tellRefused,
+    // The socket refused a save as sent for another generation of the
+    // project. The tracker sends the text again over HTTP, where the file's
+    // version decides (and the user is asked if the file really changed);
+    // here only the number is learnt.
+    onStale: ({ generation }) => {
+      if (generation != null) historyGenerationRef.current = generation;
+    },
+    onNotFound: checkProjectStillExists,
   };
 
   const handleContentChange = (newContent) => {
     setContent(newContent);
 
-    // Capture the target path NOW; by the time the debounce fires the user
-    // may have switched files, and this content must never follow them.
+    // The text belongs to the file open NOW; the tracker keeps it under that
+    // path, so it can never follow the user to another file.
     const targetPath = activeFileRef.current;
     // Text that does not belong to the open file (still loading, or the
     // load-error placeholder) is never saved.
     if (!targetPath || contentPathRef.current !== targetPath) return;
-
-    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
-    pendingSaveRef.current = { path: targetPath, content: newContent };
-    saveTimeoutRef.current = setTimeout(() => {
-      saveTimeoutRef.current = null;
-      flushPendingSave();
-    }, 1500);
+    trackerRef.current?.edit(targetPath, newContent);
   };
 
   const compileSeq = useRef(0);
@@ -866,14 +699,14 @@ export default function EditorView() {
     const seq = ++compileSeq.current;
     setCompilingSafe(true);
 
-    // Save the buffer first, but only if a TEXT file is active (with an
-    // image/PDF open, `content` still holds the previous text file).
-    // Right after switching files `content` can still hold the previous
-    // file, so save only when it belongs to the active one.
-    const isTextActive = Boolean(activeFile) && getFileType(activeFile) === 'text';
-    if (isTextActive && contentPathRef.current === activeFile && !conflictOpenRef.current) {
-      discardPendingSave(); // this save carries the same text
-      await sendSave(activeFile, content, { http: true }); // a failure is kept and retried
+    // Everything typed goes to disk first: the compile reads the files. The
+    // tracker holds the newest text of every file; this function may belong
+    // to an older render, so it hands over no text of its own. A save that
+    // fails is kept and retried; the compile then runs on what is on disk.
+    const tracker = trackerRef.current;
+    if (tracker) {
+      tracker.retryNow();
+      await tracker.whenSettled(8000);
     }
 
     try {
@@ -953,16 +786,19 @@ export default function EditorView() {
     const openProjectSettings = () => setShowProjectSettings(true);
     const compileFromMenu = (event) => headerCompileRef.current?.(event.detail || {});
     const compileShortcut = (event) => {
-      // In a dialog (rename, new file...) Ctrl+Enter belongs to the dialog.
-      if (event.target?.closest?.('[role=dialog]')) return;
+      // While a dialog is open (rename, new file, project settings...) the
+      // keys belong to the dialog, wherever the focus happens to be.
+      const dialogOpen = Boolean(document.querySelector('[role=dialog]'));
       if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+        if (dialogOpen) return;
         event.preventDefault();
         headerCompileRef.current?.();
       }
-      // Ctrl+S: save the open file now (Help > Keyboard shortcuts).
+      // Ctrl+S: save the open file now (Help > Keyboard shortcuts). Never
+      // the browser's "save page" window.
       if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 's') {
         event.preventDefault();
-        saveShortcutRef.current?.();
+        if (!dialogOpen) saveShortcutRef.current?.();
       }
     };
     window.addEventListener('texowl:toggle-sidebar', toggleSidebar);
@@ -971,7 +807,7 @@ export default function EditorView() {
     window.addEventListener('texowl:compile', compileFromMenu);
     // Files changed on disk by TexOwl itself (cloud sync import): reload them
     const filesChanged = () => {
-      discardPendingSave();
+      trackerRef.current?.dropWaiting(); // typed on top of files that were just replaced
       setProjectContentVersion((version) => version + 1);
     };
     window.addEventListener('texowl:project-files-changed', filesChanged);
@@ -1012,23 +848,25 @@ export default function EditorView() {
   const handleSave = async () => {
     if (!activeFile || getFileType(activeFile) !== 'text') return; // no file open: nothing to save
     if (contentPathRef.current !== activeFile) return; // still loading: nothing of this file to save
-    if (conflictOpenRef.current) return;
-    discardPendingSave();
-    try {
-      await putFile(activeFile, content);
-      saveLanded(++saveSeqRef.current, activeFile);
+    const tracker = trackerRef.current;
+    if (!tracker) return;
+    const told = refusalsToldRef.current;
+    const outcome = await tracker.saveNow(activeFile);
+    if (outcome.type === 'saved') {
+      clearTimeout(indexTimerRef.current);
       await Promise.all([refreshCompileScopes(), refreshCompletionIndex()]);
-    } catch (err) {
-      if (err.response?.status === 409) return; // asked about in the conflict dialog
-      const message = err.response?.data?.message || 'TexOwl could not save the active document.';
-      // Retried until it lands.
-      rememberFailedSave(++saveSeqRef.current, activeFile, content, message, currentBaseVersion(activeFile));
+    } else if (outcome.type === 'failed' && !outcome.refused) {
+      // Kept and retried until it lands.
       await dialog.alert({
         title: 'Document not saved',
-        message: err.response?.data?.message || 'TexOwl could not save the active document.',
+        message: outcome.message || 'TexOwl could not save the active document.',
         tone: 'danger',
       });
+    } else if ((outcome.refused || outcome.state === 'refused') && refusalsToldRef.current === told) {
+      // Refused before and said so then; Ctrl+S asks again, so say it again.
+      await tellRefused({ path: activeFile, status: outcome.status ?? 413, message: outcome.message });
     }
+    // A conflict is asked about by the conflict question.
   };
   saveShortcutRef.current = handleSave;
 
@@ -1109,7 +947,7 @@ export default function EditorView() {
   ) || null;
 
   const handleHistoryRestored = useCallback(async (result) => {
-    discardPendingSave();
+    trackerRef.current?.dropWaiting(); // typed on top of the version that was restored away
     historyGenerationRef.current = result.generation ?? historyGenerationRef.current;
 
     const restoredFiles = result.files || [];
@@ -1196,7 +1034,7 @@ export default function EditorView() {
                />
             </div>
             {sidebarMode === 'history' && (
-              <HistoryPanel projectId={id} onRestored={handleHistoryRestored} />
+              <HistoryPanel projectId={id} onBeforeRestore={flushBeforeFileChange} onRestored={handleHistoryRestored} />
             )}
          </div>
       )}

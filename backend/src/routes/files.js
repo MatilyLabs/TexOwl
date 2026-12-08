@@ -208,7 +208,9 @@ router.get('/:path(*)', (req, res) => {
 router.put('/:path(*)', async (req, res) => {
   const projectId = req.params.id;
   const filePath = req.params.path;
-  const { content, baseVersion, clientId, force } = req.body;
+  const {
+    content, baseVersion, clientId, force, overVersion,
+  } = req.body;
 
   const validation = validateRelativePath(filePath, { kind: 'file' });
   if (!validation.ok || !TEXT_EXTENSIONS.has(validation.extension)) {
@@ -221,8 +223,14 @@ router.put('/:path(*)', async (req, res) => {
   if (!absolutePath) return res.status(400).json({ error: true, message: 'Invalid path' });
 
   try {
-    const conflict = checkSaveConflict(absolutePath, { content, baseVersion, clientId, force });
-    if (conflict) return res.status(409).json({ error: true, conflict: conflict.reason, message: conflict.message });
+    const conflict = checkSaveConflict(absolutePath, {
+      content, baseVersion, clientId, force, overVersion,
+    });
+    if (conflict) {
+      return res.status(409).json({
+        error: true, conflict: conflict.reason, version: conflict.version, message: conflict.message,
+      });
+    }
     if (force && fs.existsSync(absolutePath) && fs.readFileSync(absolutePath, 'utf8') !== content) {
       // "Keep my version" replaces text written elsewhere: keep that text in History first.
       try {
@@ -269,6 +277,27 @@ router.put('/:path(*)', async (req, res) => {
   }
 });
 
+/**
+ * True when `target` is `folder` or lies inside it on disk, however the
+ * names are capitalised. `target` need not exist yet: its nearest existing
+ * parent decides.
+ */
+function isInsideFolder(folder, target) {
+  try {
+    const real = fs.realpathSync.native(folder);
+    let probe = target;
+    while (!fs.existsSync(probe)) {
+      const parent = path.dirname(probe);
+      if (parent === probe) return false;
+      probe = parent;
+    }
+    const realProbe = fs.realpathSync.native(probe);
+    return realProbe === real || realProbe.startsWith(real + path.sep);
+  } catch {
+    return false;
+  }
+}
+
 // PATCH /api/projects/:id/files/:path(*)/move - Move/rename a file
 router.patch('/:path(*)/move', async (req, res) => {
   const projectId = req.params.id;
@@ -300,6 +329,12 @@ router.patch('/:path(*)/move', async (req, res) => {
 
     const newAbsPath = resolveInProject(projectId, validation.path);
     if (!newAbsPath) return res.status(400).json({ error: true, message: 'Invalid path' });
+    // The same check on disk: Windows and macOS treat "Chapters" and
+    // "chapters" as one folder, so "Chapters" -> "chapters/old" is also a
+    // move into itself.
+    if (wasDir && isInsideFolder(oldAbsPath, path.dirname(newAbsPath))) {
+      return res.status(400).json({ error: true, message: 'A folder cannot be moved inside itself.' });
+    }
     // A case-only rename (Chapter1.tex -> chapter1.tex): on Windows and macOS
     // both names are the same file, which therefore "already exists".
     const caseOnly = newAbsPath !== oldAbsPath && newAbsPath.toLowerCase() === oldAbsPath.toLowerCase();

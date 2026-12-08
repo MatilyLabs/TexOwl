@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import api from '../../services/api.js';
 import { useDialog } from '../Common/DialogProvider.jsx';
+import { useEscapeToClose } from '../Common/useEscapeToClose.js';
 
 const COMPILERS = ['pdflatex', 'xelatex', 'lualatex'];
 
@@ -17,6 +18,8 @@ export default function ProjectSettingsModal({ projectId, project, onClose, onSa
   const [compiler, setCompiler] = useState(project?.compiler || 'pdflatex');
   const [name, setName] = useState(project?.name || '');
   const [saving, setSaving] = useState(false);
+  const modalRef = useRef(null);
+  useEscapeToClose(modalRef, onClose);
 
   useEffect(() => {
     // Flatten the tree to list every .tex file as a main-document candidate
@@ -25,7 +28,7 @@ export default function ProjectSettingsModal({ projectId, project, onClose, onSa
       const walk = (nodes) => {
         for (const n of nodes) {
           if (n.type === 'folder') walk(n.children || []);
-          else if (n.name.endsWith('.tex')) out.push(n.path);
+          else if (/\.tex$/i.test(n.name)) out.push(n.path);
         }
       };
       walk(res.data.data || []);
@@ -59,7 +62,13 @@ export default function ProjectSettingsModal({ projectId, project, onClose, onSa
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-well/70 backdrop-blur-md" onClick={onClose} />
-      <div className="relative w-full max-w-md bg-panel border border-line rounded-2xl shadow-2xl p-6">
+      <div
+        ref={modalRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Project settings"
+        className="relative w-full max-w-md bg-panel border border-line rounded-2xl shadow-2xl p-6"
+      >
         <div className="flex justify-between items-start mb-5">
           <div>
             <h3 className="text-xl font-bold text-ink">Project Settings</h3>

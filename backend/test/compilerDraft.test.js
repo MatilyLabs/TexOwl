@@ -22,8 +22,10 @@ test('draft source enables graphicx placeholders without changing source text', 
   const source = '\\documentclass{article}\n\\usepackage{graphicx}\n\\begin{document}Hello\\end{document}\n';
   const draft = compiler.createDraftSource(source);
 
-  assert.equal(draft, `\\PassOptionsToPackage{draft}{graphicx}\n${source}`);
+  // The option goes on the first line, so no line of the source moves.
+  assert.equal(draft, `\\PassOptionsToPackage{draft}{graphicx}${source}`);
   assert.equal(draft.slice(draft.indexOf(source)), source);
+  assert.equal(draft.split('\n').length, source.split('\n').length);
 });
 
 test('Windows draft compile uses MiKTeX texify instead of Perl-based latexmk', () => {
