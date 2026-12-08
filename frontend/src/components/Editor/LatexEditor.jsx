@@ -262,6 +262,11 @@ const LatexEditor = forwardRef(({
       history(),
       keymap.of([
         { key: 'Enter', run: closeEnvironmentOnEnter },
+        // Ctrl+Enter compiles and Ctrl+S saves (window listeners in
+        // EditorView); claim them here so the editor's own bindings (Ctrl+Enter
+        // inserts a blank line) and the browser's "Save page" do not also run.
+        { key: 'Mod-Enter', run: () => true },
+        { key: 'Mod-s', run: () => true },
         ...defaultKeymap,
         ...historyKeymap,
         ...searchKeymap,

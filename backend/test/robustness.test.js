@@ -190,16 +190,72 @@ test('the Stop button ends a compile that would loop forever', async () => {
   await new Promise((r) => setTimeout(r, 3000));
   const stop = await call(`/compile/${project.id}/stop`, { method: 'POST' });
   assert.equal(stop.status, 200);
-  const result = await compiling;
-  assert.equal(result.body.data.cancelled, true, result.text);
-  assert.ok(Date.now() - started < 20000, 'stopped well before the timeout');
 
-  // The project compiles normally afterwards.
+  // Fixed and compiled again at once (Stop, edit, Compile): the clean-up of
+  // the stopped compile must not kill the new one.
   await call(`/projects/${project.id}/files/main.tex`, {
     method: 'PUT', body: { content: '\\documentclass{article}\n\\begin{document}\nFine.\n\\end{document}\n' },
   });
-  const again = await call('/compile', { method: 'POST', body: { projectId: project.id } });
-  assert.equal(again.body.data.success, true, again.text);
+  const again = call('/compile', { method: 'POST', body: { projectId: project.id } });
+  const result = await compiling;
+  assert.equal(result.body.data.cancelled, true, result.text);
+  assert.ok(Date.now() - started < 20000, 'stopped well before the timeout');
+  const next = await again;
+  assert.equal(next.body.data.success, true, next.text);
+});
+
+test('history never reads or writes through a link to a folder outside the project', async () => {
+  const project = await newProject('Linked folder');
+  const outside = path.join(DATA, 'outside-folder');
+  fs.mkdirSync(outside, { recursive: true });
+  fs.writeFileSync(path.join(outside, 'data.txt'), 'OUTSIDE-1\n');
+  const link = path.join(projectDir(project.id), 'link');
+
+  // An older version recorded a real folder named "link"...
+  fs.mkdirSync(link);
+  fs.writeFileSync(path.join(link, 'data.txt'), 'INSIDE\n');
+  const first = await call(`/projects/${project.id}/history/checkpoints`, { method: 'POST', body: { label: 'real folder' } });
+  assert.equal(first.status, 201, first.text);
+
+  // ...which is now a link (junction on Windows) to a folder elsewhere.
+  fs.rmSync(link, { recursive: true });
+  fs.symlinkSync(outside, link, 'junction');
+  const second = await call(`/projects/${project.id}/history/checkpoints`, { method: 'POST', body: { label: 'with link' } });
+  assert.equal(second.status, 201, second.text);
+  const list = await call(`/projects/${project.id}/history`);
+  const withLink = list.body.data.find((revision) => revision.label === 'with link');
+  assert.ok(!JSON.stringify(withLink.changedFiles).includes('"A","path":"link/'), 'no file was recorded through the link');
+
+  fs.writeFileSync(path.join(outside, 'data.txt'), 'OUTSIDE-2\n');
+  const whole = await call(`/projects/${project.id}/history/${first.body.data.id}/restore`, { method: 'POST', body: {} });
+  assert.equal(whole.status, 400, whole.text);
+  const single = await call(`/projects/${project.id}/history/${first.body.data.id}/restore`, { method: 'POST', body: { path: 'link/data.txt' } });
+  assert.equal(single.status, 400, single.text);
+  assert.equal(fs.readFileSync(path.join(outside, 'data.txt'), 'utf8'), 'OUTSIDE-2\n', 'the outside file was not touched');
+  fs.rmSync(link, { recursive: true, force: true });
+});
+
+test('a deleted \\input file or .bib is reported, not hidden by the last build', async () => {
+  const project = await newProject('Deleted input');
+  await call(`/projects/${project.id}/files`, { method: 'POST', body: { path: 'chapters', type: 'folder' } });
+  await call(`/projects/${project.id}/files/chapters/two.tex`, { method: 'PUT', body: { content: 'Two.\n' } });
+  await call(`/projects/${project.id}/files/refs.bib`, { method: 'PUT', body: { content: '@misc{k1, title={T}, author={A}, year={2020}}\n' } });
+  await call(`/projects/${project.id}/files/main.tex`, {
+    method: 'PUT',
+    body: { content: '\\documentclass{article}\n\\begin{document}\n\\input{chapters/two}\n\\cite{k1}\n\\bibliographystyle{plain}\n\\bibliography{refs}\n\\end{document}\n' },
+  });
+  const good = await call('/compile', { method: 'POST', body: { projectId: project.id } });
+  assert.equal(good.body.data.success, true, good.text);
+
+  await call(`/projects/${project.id}/files/refs.bib`, { method: 'DELETE' });
+  const noBib = await call('/compile', { method: 'POST', body: { projectId: project.id } });
+  assert.equal(noBib.body.data.success, false, 'a deleted .bib fails the compile');
+  assert.ok(noBib.body.data.parsedLog.some((entry) => /refs\.bib/.test(entry.message)), noBib.text);
+
+  await call(`/projects/${project.id}/files/chapters/two.tex`, { method: 'DELETE' });
+  const noInput = await call('/compile', { method: 'POST', body: { projectId: project.id } });
+  assert.equal(noInput.body.data.success, false);
+  assert.ok(noInput.body.data.parsedLog.some((entry) => /chapters\/two\.tex' not found/.test(entry.message)), noInput.text);
 });
 
 test('a Git lock left by a killed checkpoint does not block compiling or file changes', async () => {

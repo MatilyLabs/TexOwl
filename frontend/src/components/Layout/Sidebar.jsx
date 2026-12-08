@@ -8,6 +8,7 @@ import {
   Home, MoreVertical, ShieldCheck, X,
 } from 'lucide-react';
 import FileIcon from '../Common/FileIcon.jsx';
+import { parseOutline } from './outline.js';
 
 const ALLOWED_EXTS = [
   '.tex', '.bib', '.txt', '.md', '.sty', '.cls', '.bst', '.bbl',
@@ -184,19 +185,10 @@ export default function Sidebar({
   const folderInputRef = useRef(null);
 
   // Parse LaTeX headings for Table of Contents
-  const tocItems = useMemo(() => {
-    if (!content) return [];
-    const headingRegex = /\\(chapter|section|subsection|subsubsection|paragraph)\*?\{([^}]*)\}/g;
-    const items = [];
-    let match;
-    while ((match = headingRegex.exec(content)) !== null) {
-      items.push({ type: match[1], title: match[2], index: match.index });
-    }
-    return items;
-  }, [content]);
+  const tocItems = useMemo(() => parseOutline(content), [content]);
 
-  const tocIndent = { chapter: 0, section: 0, subsection: 1, subsubsection: 2, paragraph: 3 };
-  const tocColor = { chapter: 'text-ink font-bold', section: 'text-ink font-semibold', subsection: 'text-muted font-medium', subsubsection: 'text-muted', paragraph: 'text-muted italic' };
+  const tocIndent = { part: 0, chapter: 0, section: 0, subsection: 1, subsubsection: 2, paragraph: 3, subparagraph: 4 };
+  const tocColor = { part: 'text-ink font-bold uppercase', chapter: 'text-ink font-bold', section: 'text-ink font-semibold', subsection: 'text-muted font-medium', subsubsection: 'text-muted', paragraph: 'text-muted italic', subparagraph: 'text-muted italic' };
 
   const fetchTree = useCallback(() => {
     api.get(`/projects/${projectId}/files`)

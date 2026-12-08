@@ -476,10 +476,30 @@ export function getDraftCompilerInvocation({ compiler, fileBase, outDir, compile
  * -outdir/-output-directory argument of every engine invocation, is unique
  * per project, and needs no escaping — no collateral damage possible).
  */
+// Kill sweeps still running, per project. The sweep matches every engine
+// process of the project, so the next compile of that project must not start
+// until it has finished, or the sweep would kill the new compile too.
+const pendingKills = new Map(); // projectId -> Promise
+const KILL_SWEEP_WAIT_MS = 15_000;
+
+function waitForKills(projectId) {
+  const pending = pendingKills.get(projectId);
+  if (!pending) return Promise.resolve();
+  return Promise.race([pending, new Promise((resolve) => setTimeout(resolve, KILL_SWEEP_WAIT_MS).unref?.())]);
+}
+
+function processDone(processHandle) {
+  return new Promise((resolve) => {
+    processHandle.once('exit', resolve);
+    processHandle.once('error', resolve);
+  });
+}
+
 function killTree(child, projectId) {
   if (process.platform === 'win32') {
+    const done = [];
     if (child.exitCode === null && !child.killed) {
-      spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true });
+      done.push(processDone(spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true })));
     }
     const needle = String(projectId).replace(/[^a-zA-Z0-9-]/g, '');
     if (needle.length >= 8) {
@@ -488,11 +508,42 @@ function killTree(child, projectId) {
         `| Where-Object { $_.CommandLine -like '*${needle}*' }`,
         '| ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }',
       ].join(' ');
-      spawn('powershell', ['-NoProfile', '-Command', ps], { windowsHide: true });
+      done.push(processDone(spawn('powershell', ['-NoProfile', '-Command', ps], { windowsHide: true })));
+    }
+    if (done.length) {
+      const all = Promise.all([pendingKills.get(projectId), ...done]).then(() => {});
+      pendingKills.set(projectId, all);
+      all.then(() => { if (pendingKills.get(projectId) === all) pendingKills.delete(projectId); });
     }
   } else if (child.exitCode === null && !child.killed) {
     try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
   }
+}
+
+/**
+ * True when a project file the last build read (a \input, a .bib, a figure)
+ * no longer exists. latexmk treats a vanished source as "nothing to do" and
+ * reports the old PDF as up to date, so the caller forces a rebuild (-g),
+ * which then reports the missing file. Files that were already missing at
+ * the last build (size -1 in latexmk's database) do not count.
+ */
+export function sourcesGoneSinceLastBuild(fdbPath, srcDir) {
+  let text;
+  try { text = fs.readFileSync(fdbPath, 'utf8'); } catch { return false; }
+  const root = path.resolve(srcDir);
+  let inSources = false;
+  for (const line of text.split(/\r?\n/)) {
+    if (line.startsWith('[')) { inSources = true; continue; }
+    if (/^\s+\((generated|rewritten before read)\)/.test(line)) { inSources = false; continue; }
+    if (!inSources) continue;
+    const match = line.match(/^\s+"([^"]+)"\s+\S+\s+(-?\d+)\s/);
+    if (!match || match[2] === '-1') continue;
+    const absolute = path.resolve(root, match[1]);
+    const relative = path.relative(root, absolute);
+    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) continue;
+    if (!fs.existsSync(absolute)) return true;
+  }
+  return false;
 }
 
 // Builds whose last run had a bibliography error: the next run uses -f.
@@ -653,8 +704,11 @@ function enqueue(projectId, job) {
  * @returns {Promise<{success, log, parsedLog, timedOut?, pdfFile?}>}
  */
 export const compileProject = (projectId, file = 'main.tex', compiler = 'pdflatex', options = {}) =>
-  enqueue(projectId, () => {
+  enqueue(projectId, async () => {
     stoppedProjects.delete(projectId); // a new compile: an earlier Stop is done
+    // An earlier Stop may still be sweeping this project's engine processes.
+    // (A Stop pressed during this wait still cancels the new compile.)
+    await waitForKills(projectId);
     return doCompile(projectId, file, compiler, options)
       .finally(() => stoppedProjects.delete(projectId));
   });
@@ -768,7 +822,8 @@ async function doCompile(projectId, file, compiler, { draft = false, scope = nul
       SHELL_MODE_FLAG,
       // A freshly converted figure may be one the last run could not find,
       // which latexmk does not track: force a rebuild in that case.
-      ...(epsConverted > 0 ? ['-g'] : []),
+      // Likewise when a file the last build read was deleted, moved or renamed.
+      ...(epsConverted > 0 || sourcesGoneSinceLastBuild(path.join(outDir, `${fileBase}.fdb_latexmk`), srcDir) ? ['-g'] : []),
       // After a BibTeX/Biber error latexmk stops at that rule on later runs
       // too, so edits never reach the PDF until the .bib is fixed. -f (force
       // mode) carries on to LaTeX; the bibliography error is still reported.

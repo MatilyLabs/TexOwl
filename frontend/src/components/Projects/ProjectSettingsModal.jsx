@@ -12,7 +12,8 @@ const COMPILERS = ['pdflatex', 'xelatex', 'lualatex'];
 export default function ProjectSettingsModal({ projectId, project, onClose, onSaved }) {
   const dialog = useDialog();
   const [texFiles, setTexFiles] = useState([]);
-  const [mainFile, setMainFile] = useState(project?.main_file || 'main.tex');
+  // Empty when the project has no main document (it was deleted).
+  const [mainFile, setMainFile] = useState(project?.main_file || '');
   const [compiler, setCompiler] = useState(project?.compiler || 'pdflatex');
   const [name, setName] = useState(project?.name || '');
   const [saving, setSaving] = useState(false);
@@ -37,7 +38,9 @@ export default function ProjectSettingsModal({ projectId, project, onClose, onSa
     try {
       const res = await api.put(`/projects/${projectId}`, {
         name: name.trim() || undefined,
-        main_file: mainFile,
+        // Sent only when changed: an unchanged main document that no longer
+        // exists must not stop the name or compiler from being saved.
+        main_file: mainFile && mainFile !== project?.main_file ? mainFile : undefined,
         compiler,
       });
       onSaved?.(res.data.data);
@@ -84,7 +87,8 @@ export default function ProjectSettingsModal({ projectId, project, onClose, onSa
               onChange={(e) => setMainFile(e.target.value)}
               className="w-full bg-surface border border-line rounded-lg px-3 py-2.5 text-sm text-ink outline-none focus:border-accent"
             >
-              {!texFiles.includes(mainFile) && <option value={mainFile}>{mainFile} (missing)</option>}
+              {!mainFile && <option value="">No main document. Choose one</option>}
+              {mainFile && !texFiles.includes(mainFile) && <option value={mainFile}>{mainFile} (missing)</option>}
               {texFiles.map((f) => <option key={f} value={f}>{f}</option>)}
             </select>
             <p className="text-[11px] text-muted mt-1.5">The file the compiler starts from. You can also right-click a .tex file in the tree.</p>

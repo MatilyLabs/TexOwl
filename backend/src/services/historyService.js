@@ -174,10 +174,49 @@ function clearStaleIndexLock(projectId) {
   } catch { /* no lock */ }
 }
 
+// Links (symlinks, Windows junctions) inside a project can point anywhere on
+// the computer. Git follows junctions, so without this a checkpoint would copy
+// the outside files into history and a restore would overwrite them.
+const MAX_LINK_SCAN_ENTRIES = 50_000;
+export function findLinkedPaths(root) {
+  const links = [];
+  let seen = 0;
+  const walk = (relative, depth) => {
+    if (depth > 16 || seen > MAX_LINK_SCAN_ENTRIES) return;
+    let entries;
+    try { entries = fs.readdirSync(path.join(root, relative), { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      seen += 1;
+      if (!relative && entry.name === '.git') continue;
+      const child = relative ? `${relative}/${entry.name}` : entry.name;
+      if (entry.isSymbolicLink()) links.push(child);
+      else if (entry.isDirectory()) walk(child, depth + 1);
+    }
+  };
+  walk('', 0);
+  return links;
+}
+
+function pathUsesLink(relativePath, links) {
+  return links.some((link) => relativePath === link || relativePath.startsWith(`${link}/`));
+}
+
+function linkedPathError(link) {
+  return Object.assign(new Error(
+    `This version has files inside "${link}", which is a link to a folder outside the project. `
+    + 'TexOwl will not write through it. Remove the link from the project folder, then restore again.',
+  ), { status: 400 });
+}
+
 async function checkpointInternal(projectId, options = {}) {
   if (!options.skipEnsure) await ensureRepositoryInternal(projectId);
   clearStaleIndexLock(projectId);
-  await runGit(projectId, ['add', '--all', '--', '.']);
+  const links = findLinkedPaths(projectPath(projectId));
+  if (links.length) {
+    // Drop anything an older TexOwl already recorded through a link.
+    await runGit(projectId, ['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', ...links.map((link) => `:(literal)${link}`)]);
+  }
+  await runGit(projectId, ['add', '--all', '--', '.', ...links.map((link) => `:(exclude,literal)${link}`)]);
   const changed = await stagedChangesExist(projectId);
   if (!changed && !options.allowEmpty) {
     return (await runGit(projectId, ['rev-parse', 'HEAD'], { workTree: false })).trim();
@@ -407,6 +446,8 @@ export function restoreProjectRevision(projectId, revision, relativePath = null)
         error.status = 400;
         throw error;
       }
+      const link = findLinkedPaths(projectPath(projectId)).find((candidate) => pathUsesLink(validation.path, [candidate]));
+      if (link) throw linkedPathError(link);
       try {
         await runGit(projectId, ['checkout', hash, '--', validation.path]);
       } catch {
@@ -415,6 +456,12 @@ export function restoreProjectRevision(projectId, revision, relativePath = null)
         throw error;
       }
     } else {
+      const links = findLinkedPaths(projectPath(projectId));
+      if (links.length) {
+        const tracked = (await runGit(projectId, ['ls-tree', '-r', '--name-only', '-z', hash], { workTree: false })).split('\0');
+        const blocked = tracked.find((file) => file && pathUsesLink(file, links));
+        if (blocked) throw linkedPathError(links.find((link) => pathUsesLink(blocked, [link])));
+      }
       await runGit(projectId, ['read-tree', '--reset', '-u', hash]);
     }
 
