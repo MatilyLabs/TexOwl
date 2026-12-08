@@ -429,3 +429,274 @@ test('"Keep my version" replaces the file the user was asked about, never a newe
   assert.equal((await save({ content: 'mine 3', force: true })).status, 200);
   assert.equal(fs.readFileSync(onDisk, 'utf8'), 'mine 3');
 });
+
+// ---------------------------------------------------------------------------
+// QA round 7
+// ---------------------------------------------------------------------------
+
+const gitIn = (cwd, ...args) => new Promise((resolve, reject) => {
+  const child = spawn('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args], { cwd, windowsHide: true, stdio: 'ignore' });
+  child.on('error', reject);
+  child.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`git ${args.join(' ')} exited with ${code}`))));
+});
+
+test('a sub-folder that is a Git repository of its own is kept in History, file by file', async () => {
+  const project = await newProject('Nested repository');
+  const dir = projectDir(project.id);
+  const version = async (label) => {
+    const made = await call(`/projects/${project.id}/history/checkpoints`, { method: 'POST', body: { label } });
+    assert.equal(made.status, 201, made.text);
+    return made.body.data;
+  };
+  const historic = (revision, file) => call(`/projects/${project.id}/history/${revision}/file?path=${encodeURIComponent(file)}`);
+
+  // A cloned folder with commits, and one that was only "git init"-ed.
+  fs.mkdirSync(path.join(dir, 'figures', 'sub'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'figures', 'plot.tex'), 'plot one\n');
+  fs.writeFileSync(path.join(dir, 'figures', 'sub', 'deep.tex'), 'deep\n');
+  await gitIn(path.join(dir, 'figures'), 'init', '-q');
+  await gitIn(path.join(dir, 'figures'), 'add', '-A');
+  await gitIn(path.join(dir, 'figures'), 'commit', '-q', '-m', 'theirs');
+  fs.mkdirSync(path.join(dir, 'drafts'));
+  fs.writeFileSync(path.join(dir, 'drafts', 'note.tex'), 'note\n');
+  await gitIn(path.join(dir, 'drafts'), 'init', '-q');
+
+  const first = await version('With repositories');
+  assert.ok(first.changedFiles.some((file) => file.path === 'figures/plot.tex'), JSON.stringify(first.changedFiles));
+  assert.ok(first.changedFiles.some((file) => file.path === 'drafts/note.tex'), JSON.stringify(first.changedFiles));
+  assert.ok(!first.changedFiles.some((file) => file.path === 'figures'), 'no placeholder for the folder');
+  assert.equal((await historic(first.id, 'figures/plot.tex')).body.data.content, 'plot one\n');
+
+  // An edit and a delete inside the folder are both recorded.
+  fs.writeFileSync(path.join(dir, 'figures', 'plot.tex'), 'plot two\n');
+  fs.rmSync(path.join(dir, 'figures', 'sub', 'deep.tex'));
+  const second = await version('Edited');
+  const changes = Object.fromEntries(second.changedFiles.map((file) => [file.path, file.status]));
+  assert.equal(changes['figures/plot.tex'], 'M', JSON.stringify(second.changedFiles));
+  assert.equal(changes['figures/sub/deep.tex'], 'D', JSON.stringify(second.changedFiles));
+
+  // The folder is deleted in TexOwl; a restore brings its files back.
+  const removed = await call(`/projects/${project.id}/files/figures`, { method: 'DELETE' });
+  assert.equal(removed.status, 204, removed.text);
+  assert.ok(!fs.existsSync(path.join(dir, 'figures')));
+  const restored = await call(`/projects/${project.id}/history/${first.id}/restore`, { method: 'POST', body: {} });
+  assert.equal(restored.status, 200, restored.text);
+  assert.equal(fs.readFileSync(path.join(dir, 'figures', 'plot.tex'), 'utf8'), 'plot one\n');
+  assert.equal(fs.readFileSync(path.join(dir, 'figures', 'sub', 'deep.tex'), 'utf8'), 'deep\n');
+});
+
+test('History shows file names with accents and other scripts as they are', async () => {
+  const project = await newProject('Names in history');
+  const dir = projectDir(project.id);
+  const names = ['\u00dcbersicht.tex', 'kapitel/einf\u00fchrung.tex', '\u65e5\u672c\u8a9e/\u7ae0.tex'];
+  for (const name of names) {
+    fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+    fs.writeFileSync(path.join(dir, name), 'one\n');
+  }
+  const made = await call(`/projects/${project.id}/history/checkpoints`, { method: 'POST', body: { label: 'Names' } });
+  assert.equal(made.status, 201, made.text);
+  const listed = made.body.data.changedFiles.map((file) => file.path);
+  for (const name of names) {
+    assert.ok(listed.includes(name), `${name} in ${JSON.stringify(listed)}`);
+    const file = await call(`/projects/${project.id}/history/${made.body.data.id}/file?path=${encodeURIComponent(name)}`);
+    assert.equal(file.status, 200, file.text);
+    fs.writeFileSync(path.join(dir, name), 'two\n');
+    const back = await call(`/projects/${project.id}/history/${made.body.data.id}/restore`, { method: 'POST', body: { path: name } });
+    assert.equal(back.status, 200, back.text);
+    assert.equal(fs.readFileSync(path.join(dir, name), 'utf8'), 'one\n');
+  }
+});
+
+test('names Windows reserves for devices are refused, however they are written', async () => {
+  const project = await newProject('Reserved names');
+  for (const name of ['CONIN$.tex', 'conout$.tex', 'con .tex', 'NUL  .tex', 'COM\u00b9.tex', 'aux.tex', 'notes/PRN.tex']) {
+    const made = await call(`/projects/${project.id}/files`, { method: 'POST', body: { path: name } });
+    assert.equal(made.status, 400, `${name}: ${made.text}`);
+  }
+  for (const name of ['console.tex', 'auxiliary.tex', 'com10.tex', 'conin.tex']) {
+    const made = await call(`/projects/${project.id}/files`, { method: 'POST', body: { path: name } });
+    assert.ok(made.status < 300, `${name}: ${made.text}`);
+  }
+});
+
+test('a file Git cannot record does not stop History for the other files', { skip: process.platform !== 'win32' }, async () => {
+  const project = await newProject('Unreadable file');
+  const dir = projectDir(project.id);
+  // Made by another program (TexOwl refuses the name): Git cannot open it.
+  fs.writeFileSync(`\\\\?\\${path.join(dir, 'CONIN$.tex')}`, 'device name\n');
+  fs.writeFileSync(path.join(dir, 'chapter.tex'), 'chapter\n');
+  const made = await call(`/projects/${project.id}/history/checkpoints`, { method: 'POST', body: { label: 'Still works' } });
+  assert.equal(made.status, 201, made.text);
+  assert.ok(made.body.data.changedFiles.some((file) => file.path === 'chapter.tex'), JSON.stringify(made.body.data.changedFiles));
+  assert.equal((await call(`/projects/${project.id}/history`)).status, 200);
+  // Deleting still works, the odd file included.
+  assert.equal((await call(`/projects/${project.id}/files/chapter.tex`, { method: 'DELETE' })).status, 204);
+  assert.equal((await call(`/projects/${project.id}/files/${encodeURIComponent('CONIN$.tex')}`, { method: 'DELETE' })).status, 204);
+});
+
+test('a file with a non-Latin name can be downloaded', async () => {
+  const project = await newProject('Download names');
+  const dir = projectDir(project.id);
+  for (const name of ['\u65e5\u672c\u8a9e.tex', '\u0395\u03bb\u03bb\u03b7\u03bd\u03b9\u03ba\u03ac.tex', 'emoji\ud83d\ude00.tex', '\u00fcber uns.tex']) {
+    fs.writeFileSync(path.join(dir, name), 'text\n');
+    const got = await call(`/projects/${project.id}/files/${encodeURIComponent(name)}?download=1`);
+    assert.equal(got.status, 200, `${name}: ${got.text}`);
+    assert.equal(got.text, 'text\n');
+    const header = got.headers.get('content-disposition');
+    assert.ok(header.includes(`filename*=UTF-8''${encodeURIComponent(name)}`), header);
+    assert.match(header, /filename="[ -~]+\.tex"/);
+  }
+});
+
+test('deleting a project while it compiles removes it completely, or not at all', async () => {
+  const project = await newProject('Deleted while compiling');
+  await call(`/projects/${project.id}/files/main.tex`, {
+    method: 'PUT', body: { content: '\\documentclass{article}\n\\begin{document}\n\\def\\a{\\a}\\a\n\\end{document}\n' },
+  });
+  const compiling = call('/compile', { method: 'POST', body: { projectId: project.id } });
+  await new Promise((r) => setTimeout(r, 1500));
+  const removed = await call(`/projects/${project.id}`, { method: 'DELETE' });
+  await compiling;
+  const listed = (await call('/projects')).body.data.some((item) => item.id === project.id);
+  if (removed.status === 204) {
+    assert.equal(listed, false);
+    assert.ok(!fs.existsSync(projectDir(project.id)), 'the project folder is gone');
+    assert.ok(!fs.existsSync(path.join(DATA, 'builds', project.id)), 'the build folder is gone');
+  } else {
+    assert.equal(removed.status, 409, removed.text);
+    assert.equal(listed, true, 'still in the list, so it can be deleted again');
+    assert.ok(fs.existsSync(projectDir(project.id)));
+    assert.equal((await call(`/projects/${project.id}`, { method: 'DELETE' })).status, 204);
+  }
+  assert.equal(removed.status, 204, 'the compile is stopped, so the delete goes through');
+});
+
+test('a project whose folder is gone says so, and a save does not make a new folder', async () => {
+  const project = await newProject('Folder moved away');
+  const dir = projectDir(project.id);
+  fs.renameSync(dir, `${dir}-moved`);
+
+  const opened = await call(`/projects/${project.id}`);
+  assert.equal(opened.status, 410, opened.text);
+  assert.match(opened.body.message, /cannot be found/);
+  const saved = await call(`/projects/${project.id}/files/main.tex`, { method: 'PUT', body: { content: 'typed' } });
+  assert.equal(saved.status, 410, saved.text);
+  assert.equal((await call(`/projects/${project.id}/files`, { method: 'POST', body: { path: 'new.tex' } })).status, 410);
+  assert.ok(!fs.existsSync(dir), 'no folder was made');
+
+  const reply = await new Promise((resolve, reject) => {
+    const ws = new WebSocket(`ws://localhost:${PORT}/ws`, { origin: `http://localhost:${PORT}` });
+    ws.on('open', () => ws.send(JSON.stringify({ type: 'save', projectId: project.id, path: 'main.tex', seq: 1, content: 'typed' })));
+    ws.on('message', (data) => { resolve(JSON.parse(data.toString())); ws.close(); });
+    ws.on('error', reject);
+  });
+  assert.equal(reply.type, 'error', JSON.stringify(reply));
+  assert.ok(!fs.existsSync(dir), 'no folder was made by the socket save');
+
+  // The folder comes back: the project works again.
+  fs.renameSync(`${dir}-moved`, dir);
+  assert.equal((await call(`/projects/${project.id}`)).status, 200);
+  // And a project without its folder can still be removed from the list.
+  fs.renameSync(dir, `${dir}-moved`);
+  assert.equal((await call(`/projects/${project.id}`, { method: 'DELETE' })).status, 204);
+  fs.rmSync(`${dir}-moved`, { recursive: true, force: true });
+});
+
+test('small input checks: Git data, copies, wrong types and broken JSON', async () => {
+  const project = await newProject('Input checks');
+  const dir = projectDir(project.id);
+
+  // The user's own Git data is not deleted through TexOwl.
+  fs.mkdirSync(path.join(dir, '.git'));
+  fs.writeFileSync(path.join(dir, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+  const git = await call(`/projects/${project.id}/files/.git`, { method: 'DELETE' });
+  assert.equal(git.status, 400, git.text);
+  assert.ok(fs.existsSync(path.join(dir, '.git', 'HEAD')));
+
+  // A copy keeps the description and a name within the limit.
+  const longName = 'N'.repeat(200);
+  assert.equal((await call(`/projects/${project.id}`, { method: 'PUT', body: { name: longName, description: 'About it' } })).status, 200);
+  const copy = await call(`/projects/${project.id}/duplicate`, { method: 'POST' });
+  assert.ok(copy.status < 300, copy.text);
+  const copied = (await call(`/projects/${copy.body.data.id}`)).body.data;
+  assert.equal(copied.description, 'About it');
+  assert.ok(copied.name.length <= 200 && copied.name.endsWith('(Copy)'), copied.name);
+  assert.equal((await call(`/projects/${copied.id}`, { method: 'PUT', body: { name: copied.name } })).status, 200);
+
+  // Values of the wrong type are refused, not crashed on.
+  assert.equal((await call(`/projects/${project.id}`, { method: 'PUT', body: { description: { a: 1 } } })).status, 400);
+  assert.equal((await call('/compile', { method: 'POST', body: { projectId: { a: 1 } } })).status, 400);
+
+  // A broken request body gets a plain message.
+  const broken = await fetch(`${BASE}/projects/${project.id}`, { method: 'PUT', headers: LOCAL, body: '{"name": ' });
+  assert.equal(broken.status, 400);
+  assert.equal((await broken.json()).message, 'The request is not valid JSON.');
+
+  // The main document follows a rename when only the capitals of the request differ.
+  if (process.platform !== 'linux') {
+    const moved = await call(`/projects/${project.id}/files/MAIN.TEX/move`, { method: 'PATCH', body: { newPath: 'paper.tex' } });
+    assert.equal(moved.status, 200, moved.text);
+    assert.equal((await call(`/projects/${project.id}`)).body.data.main_file, 'paper.tex');
+  }
+  assert.ok(await alive());
+});
+
+const socketSave = (message) => new Promise((resolve, reject) => {
+  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`);
+  ws.on('open', () => ws.send(JSON.stringify({ type: 'save', seq: 1, ...message })));
+  ws.on('message', (data) => { resolve(JSON.parse(data.toString())); ws.close(); });
+  ws.on('error', reject);
+});
+
+test('a text file that is not UTF-8 is not opened for editing and never written over', async () => {
+  const project = await newProject('Latin-1 file');
+  const onDisk = path.join(projectDir(project.id), 'latin.tex');
+  const bytes = Buffer.from('R\u00e9sum\u00e9 \u00fcber na\u00efve\n', 'latin1');
+  fs.writeFileSync(onDisk, bytes);
+  const url = `/projects/${project.id}/files/latin.tex`;
+
+  const opened = await call(url);
+  assert.equal(opened.status, 415, opened.text);
+  assert.equal(opened.body.code, 'NOT_UTF8');
+  assert.match(opened.body.message, /not saved as UTF-8/);
+
+  assert.equal((await call(url, { method: 'PUT', body: { content: 'typed' } })).status, 415);
+  const reply = await socketSave({ projectId: project.id, path: 'latin.tex', content: 'typed' });
+  assert.equal(reply.type, 'error', JSON.stringify(reply));
+  assert.ok(fs.readFileSync(onDisk).equals(bytes), 'the bytes are untouched');
+
+  // It can still be downloaded as it is.
+  const raw = await fetch(`${BASE}${url}?download=1`, { headers: LOCAL });
+  assert.equal(raw.status, 200);
+  assert.ok(Buffer.from(await raw.arrayBuffer()).equals(bytes));
+});
+
+test('a file with Windows line ends keeps them when it is saved', async () => {
+  const project = await newProject('Line ends');
+  const dir = projectDir(project.id);
+  const url = (name) => `/projects/${project.id}/files/${name}`;
+
+  fs.writeFileSync(path.join(dir, 'windows.tex'), 'one\r\ntwo\r\n');
+  const opened = await call(url('windows.tex'));
+  assert.equal(opened.body.data, 'one\r\ntwo\r\n');
+  // The editor sends "\n" line ends.
+  const saved = await call(url('windows.tex'), {
+    method: 'PUT', body: { content: 'one\ntwo\nthree\n', baseVersion: opened.body.version, clientId: 'w1' },
+  });
+  assert.equal(saved.status, 200, saved.text);
+  assert.equal(fs.readFileSync(path.join(dir, 'windows.tex'), 'utf8'), 'one\r\ntwo\r\nthree\r\n');
+  assert.equal(saved.body.version, (await call(url('windows.tex'))).body.version, 'the version is that of the file as written');
+
+  const reply = await socketSave({
+    projectId: project.id, path: 'windows.tex', content: 'one\ntwo\nthree\nfour\n', baseVersion: saved.body.version, clientId: 'w1',
+  });
+  assert.equal(reply.type, 'saved', JSON.stringify(reply));
+  assert.equal(fs.readFileSync(path.join(dir, 'windows.tex'), 'utf8'), 'one\r\ntwo\r\nthree\r\nfour\r\n');
+
+  // The same text sent again is not a conflict, and a Unix file stays as it is.
+  const same = await call(url('windows.tex'), { method: 'PUT', body: { content: 'one\ntwo\nthree\nfour\n', baseVersion: 'stale', clientId: 'w2' } });
+  assert.equal(same.status, 200, same.text);
+  fs.writeFileSync(path.join(dir, 'unix.tex'), 'a\nb\n');
+  assert.equal((await call(url('unix.tex'), { method: 'PUT', body: { content: 'a\nb\nc\n' } })).status, 200);
+  assert.equal(fs.readFileSync(path.join(dir, 'unix.tex'), 'utf8'), 'a\nb\nc\n');
+});

@@ -84,17 +84,23 @@ export function DialogProvider({ children }) {
     close(dialog.type === 'confirm' ? true : undefined);
   }, [close, dialog, inputValue]);
 
+  // While a dialog is open the keys belong to it: the focus moves into it
+  // and goes back where it was afterwards. Left in the editor, the Enter
+  // that closes a dialog would also be typed into the text.
   useEffect(() => {
     if (!dialog) return undefined;
-    if (dialog.requireChoice) {
-      // It appeared on its own, perhaps mid-sentence: a key meant for the
-      // text must not answer it. Typing stops here; the buttons decide.
-      const before = document.activeElement;
-      sectionRef.current?.focus();
-      return () => {
-        if (before && before.isConnected && typeof before.focus === 'function') before.focus();
-      };
-    }
+    const before = document.activeElement;
+    (dialog.type === 'prompt' ? inputRef.current : sectionRef.current)?.focus();
+    return () => {
+      if (before && before !== document.body && before.isConnected && typeof before.focus === 'function') before.focus();
+    };
+  }, [dialog]);
+
+  useEffect(() => {
+    if (!dialog) return undefined;
+    // It appeared on its own, perhaps mid-sentence: a key meant for the
+    // text must not answer it. Typing stops here; the buttons decide.
+    if (dialog.requireChoice) return undefined;
     const onKey = (event) => {
       if (event.key === 'Escape') cancel();
       if (event.key === 'Enter' && (dialog.type !== 'prompt' || !event.shiftKey)) {
@@ -103,11 +109,7 @@ export function DialogProvider({ children }) {
       }
     };
     window.addEventListener('keydown', onKey);
-    const timer = setTimeout(() => inputRef.current?.focus(), 0);
-    return () => {
-      clearTimeout(timer);
-      window.removeEventListener('keydown', onKey);
-    };
+    return () => window.removeEventListener('keydown', onKey);
   }, [cancel, dialog, submit]);
 
   const danger = dialog?.tone === 'danger';

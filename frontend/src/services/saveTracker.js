@@ -31,8 +31,9 @@ const RETRY_MAX_MS = 30_000;
 export const isFilePath = (path) => typeof path === 'string' && path !== '' && path !== 'null' && path !== 'undefined';
 
 // A request the server understood and will refuse again however often it is
-// sent. 404 (file or project gone), 408, 409 (conflict) and 429 are not final.
-const isFinalRefusal = (status) => status >= 400 && status < 500 && ![404, 408, 409, 429].includes(status);
+// sent. 404 (file or project gone), 408, 409 (conflict), 410 (the project's
+// folder is missing; it may come back) and 429 are not final.
+const isFinalRefusal = (status) => status >= 400 && status < 500 && ![404, 408, 409, 410, 429].includes(status);
 
 /**
  * Edits kept in the browser for one project, shared by its windows:
@@ -53,10 +54,24 @@ export function createUnsavedStorage(projectId, store = globalThis.localStorage)
       }
     },
     write(entries) {
+      const paths = Object.keys(entries);
       try {
-        if (Object.keys(entries).length > 0) store.setItem(key, JSON.stringify(entries));
+        if (paths.length > 0) store.setItem(key, JSON.stringify(entries));
         else store.removeItem(key);
+        return;
       } catch { /* storage full or blocked: the edits stay tracked in memory */ }
+      // What was stored before is older text. It must not stay: the next
+      // window would take it for the newest and write it over the file.
+      try { store.removeItem(key); } catch { return; }
+      // Keep what fits, the smallest files first.
+      const fitting = {};
+      paths.sort((a, b) => entries[a].content.length - entries[b].content.length);
+      for (const path of paths) {
+        try {
+          store.setItem(key, JSON.stringify({ ...fitting, [path]: entries[path] }));
+          fitting[path] = entries[path];
+        } catch { break; }
+      }
     },
   };
 }
@@ -127,8 +142,12 @@ export function createSaveTracker({
   const updateStatus = () => {
     let problem = null;
     let anyFailed = false;
+    // False when the only unsaved text is text the server will never accept:
+    // it is marked as not saved, but nothing is sent until it changes.
+    let retrying = false;
     for (const entry of entries.values()) {
-      if (entry.problem) problem = entry.problem;
+      if (entry.problem && (!problem || entry.state !== STATE.REFUSED)) problem = entry.problem;
+      if (entry.problem && entry.state !== STATE.REFUSED) retrying = true;
       if (entry.state === STATE.FAILED) anyFailed = true;
     }
     if (!problem) retry.delay = RETRY_MIN_MS;
@@ -136,9 +155,10 @@ export function createSaveTracker({
       timers.clear(retry.timer);
       retry.timer = null;
     }
-    if (problem !== lastProblem) {
-      lastProblem = problem;
-      notify(onStatus, { problem });
+    const status = problem ? `${retrying}:${problem}` : null;
+    if (status !== lastProblem) {
+      lastProblem = status;
+      notify(onStatus, { problem, retrying });
     }
   };
 
@@ -192,7 +212,7 @@ export function createSaveTracker({
       if (isCurrent) entries.delete(path);
       else if (entry) {
         // Older text landed; the newer text is still tracked.
-        if (entry.state !== STATE.FAILED) entry.problem = null;
+        if (entry.state !== STATE.FAILED && entry.state !== STATE.REFUSED) entry.problem = null;
         entry.force = false;
       }
       persist();
@@ -223,8 +243,10 @@ export function createSaveTracker({
           // save: drop it.
           entries.delete(path);
         } else {
+          // Not saved, and said so: the badge stays and leaving the page
+          // asks first, for as long as this text is in the editor.
           entry.state = STATE.REFUSED;
-          entry.problem = null;
+          entry.problem = outcome.message || 'TexOwl cannot save this file.';
           entry.refusedLength = outcome.status === 413 ? entry.content.length : null;
           if (!told.has(path)) {
             told.add(path);
@@ -423,9 +445,12 @@ export function createSaveTracker({
   /**
    * The user replaced the project's files (history restore, sync import):
    * text typed on top of the old ones and not sent yet no longer applies.
+   * `replaced` names the files that were replaced (all of them when left
+   * out); text typed in any other file is kept.
    */
-  function dropWaiting() {
+  function dropWaiting(replaced = () => true) {
     for (const [path, entry] of [...entries]) {
+      if (!replaced(path)) continue;
       if (entry.state !== STATE.WAITING && entry.state !== STATE.REFUSED) continue;
       clearDebounce(path);
       entries.delete(path);

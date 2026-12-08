@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { isUtf8 } from 'node:buffer';
 
 // Edit-conflict detection for text files.
 //
@@ -61,6 +62,30 @@ export function checkSaveConflict(absolutePath, {
   const writer = lastWriter.get(absolutePath);
   if (clientId && writer && writer.clientId === clientId && writer.version === current) return null;
   return { reason: 'changed', message: 'This file was changed in another window or program.', version: current };
+}
+
+export const NOT_UTF8_MESSAGE = 'This file is not saved as UTF-8 (it may be Latin-1 or Windows-1252), so TexOwl cannot '
+  + 'show or edit it without damaging its accented letters. It still compiles as it is. To edit it here, save it as UTF-8 '
+  + 'in another editor first.';
+
+/** True when the file exists and its bytes are not valid UTF-8. */
+export function isNotUtf8File(absolutePath) {
+  try { return !isUtf8(fs.readFileSync(absolutePath)); } catch { return false; }
+}
+
+/**
+ * The editor works with "\n" line ends. A file that uses Windows line ends
+ * (CRLF) keeps them when it is saved, so its first edit does not rewrite
+ * every line (and show the whole file as changed in History).
+ */
+export function keepLineEndings(absolutePath, content) {
+  if (typeof content !== 'string' || content.includes('\r')) return content;
+  let current;
+  try { current = fs.readFileSync(absolutePath, 'utf8'); } catch { return content; }
+  const crlf = current.split('\r\n').length - 1;
+  if (crlf === 0) return content;
+  const lf = current.split('\n').length - 1 - crlf;
+  return crlf > lf ? content.replace(/\n/g, '\r\n') : content;
 }
 
 /** Record a successful save and return the new version. */

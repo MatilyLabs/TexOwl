@@ -39,6 +39,11 @@ function getFileType(filePath) {
   return 'text';
 }
 
+// The editor works with "\n" line ends, whatever the file has on disk (the
+// server writes a file back with the line ends it had). Text from disk is
+// compared with text from the editor, so both must be in the same form.
+const toEditorText = (text) => (typeof text === 'string' ? text.replace(/\r\n?/g, '\n') : text);
+
 export default function EditorView() {
   const { id } = useParams();
   const location = useLocation();
@@ -58,6 +63,9 @@ export default function EditorView() {
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [sidebarMode, setSidebarMode] = useState('source');
   const [projectContentVersion, setProjectContentVersion] = useState(0);
+  const [treeVersion, setTreeVersion] = useState(0); // reloads the file tree only
+  // The open file could not be read: { path, message, unreadable }.
+  const [fileLoadError, setFileLoadError] = useState(null);
   const [workspaceMode, setWorkspaceMode] = useState(() => {
     const saved = localStorage.getItem('texowl-workspace-layout');
     return ['split', 'source', 'pdf'].includes(saved) ? saved : 'split';
@@ -120,6 +128,12 @@ export default function EditorView() {
   const [lastSaved, setLastSaved] = useState(null);
   // Set while an edit could not be written to disk; cleared once it lands.
   const [saveProblem, setSaveProblem] = useState(null);
+  // False when the server will never accept the text (too large...): it is
+  // marked as not saved, and not sent again until it changes.
+  const [saveRetrying, setSaveRetrying] = useState(true);
+  // The last compile ended with errors (shown in the toolbar when the PDF
+  // pane, where the log is, is hidden).
+  const [compileFailed, setCompileFailed] = useState(false);
   const trackerRef = useRef(null);
   const saveEventsRef = useRef({}); // what to do when the tracker reports; set further down
   const socketRef = useRef(null); // { ws, replies: Map(seq -> resolve) }
@@ -191,7 +205,7 @@ export default function EditorView() {
       try {
         const res = await api.get(projectFileUrl(id, path));
         return typeof res.data?.data === 'string'
-          ? { found: true, content: res.data.data, version: res.data.version }
+          ? { found: true, content: toEditorText(res.data.data), version: res.data.version }
           : { found: false };
       } catch (error) {
         // No such file (or a folder has its name now).
@@ -485,6 +499,7 @@ export default function EditorView() {
     setLoading(true);
     setLastSaved(null);
     setFileSrc(null); // Reset binary src
+    setFileLoadError(null);
 
     contentPathRef.current = null;
     if (fileType === 'text') {
@@ -504,15 +519,27 @@ export default function EditorView() {
           // that back, so further typing builds on it and a change made
           // elsewhere meanwhile still raises the conflict question.
           const tracker = trackerRef.current;
+          const diskText = toEditorText(res.data.data);
           setContent(tracker
-            ? tracker.load(requested, res.data.version ?? null, res.data.data)
-            : res.data.data);
+            ? tracker.load(requested, res.data.version ?? null, diskText)
+            : diskText);
           setLoadKey((key) => key + 1);
         })
         .catch(err => {
           if (!stillWanted()) return;
           console.error(`Failed to load ${requested}`, err);
-          setContent('% Error: Could not load file from server.');
+          // No editor is shown for a file that could not be read: text typed
+          // into a placeholder would look like the file and never be saved.
+          setContent('');
+          setFileLoadError({
+            path: requested,
+            // The file is there but is not text TexOwl can show (not UTF-8).
+            unreadable: err.response?.status === 415,
+            message: err.response?.data?.message
+              || (err.response?.status === 404
+                ? 'This file is no longer in the project.'
+                : 'TexOwl could not read this file from its local server.'),
+          });
           setLoadKey((key) => key + 1);
         })
         .finally(() => { if (stillWanted()) setLoading(false); });
@@ -527,7 +554,8 @@ export default function EditorView() {
   // The desktop shell calls this before it stops the backend to install an
   // update (src-tauri/src/main.rs), then waits briefly.
   useEffect(() => {
-    window.texowlBeforeUpdate = () => { flushBeforeFileChange(); };
+    // Also used by the app menu before the project is copied or downloaded.
+    window.texowlBeforeUpdate = () => flushBeforeFileChange();
     return () => { delete window.texowlBeforeUpdate; };
   });
 
@@ -654,7 +682,10 @@ export default function EditorView() {
   // What the editor does when the save tracker reports something. Set on
   // every render so the handlers see the current state.
   saveEventsRef.current = {
-    onStatus: ({ problem }) => setSaveProblem(problem),
+    onStatus: ({ problem, retrying }) => {
+      setSaveProblem(problem);
+      setSaveRetrying(retrying !== false);
+    },
     onSaved: ({ path, socket, generation }) => {
       if (socket && generation != null) historyGenerationRef.current = generation;
       if (path === activeFileRef.current) {
@@ -730,6 +761,7 @@ export default function EditorView() {
         return;
       }
       setMissingFiles(success ? [] : (missing || []));
+      setCompileFailed(!success);
       setCompileCount((n) => n + 1);
       // A project without a main document gets one chosen by the compile.
       if (file && !opts.scope) setProject((p) => (p && !p.main_file ? { ...p, main_file: file } : p));
@@ -758,6 +790,7 @@ export default function EditorView() {
         || (typeof err.response?.data?.error === 'string' ? err.response.data.error : null)
         || (err.response ? `Compilation request failed (HTTP ${err.response.status}).` : 'Compilation request failed. Is the backend running?');
       setLogs([{ type: 'error', message: msg }]);
+      setCompileFailed(true);
     } finally {
       if (seq === compileSeq.current) setCompilingSafe(false);
       if (autoCompileAgainRef.current) {
@@ -809,6 +842,7 @@ export default function EditorView() {
     const filesChanged = () => {
       trackerRef.current?.dropWaiting(); // typed on top of files that were just replaced
       setProjectContentVersion((version) => version + 1);
+      setTreeVersion((version) => version + 1);
     };
     window.addEventListener('texowl:project-files-changed', filesChanged);
     window.addEventListener('keydown', compileShortcut);
@@ -838,6 +872,8 @@ export default function EditorView() {
     const toggleFocusShortcut = (event) => {
       if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'm') {
         event.preventDefault();
+        // While a dialog is open the keys belong to it.
+        if (document.querySelector('[role=dialog]')) return;
         setFocusMode((current) => !current);
       }
     };
@@ -871,17 +907,14 @@ export default function EditorView() {
   saveShortcutRef.current = handleSave;
 
   // --- SyncTeX inverse search: double-click in PDF -> source line ---
-  const handleSyncEdit = async ({ page, x, y }) => {
+  const handleSyncEdit = async (position) => {
     try {
-      const res = await api.get(`/projects/${id}/synctex/edit`, { params: { page, x, y } });
+      // The position is as the viewer shows the page; for a page shown
+      // turned (a landscape page) it says how, and the server allows for it.
+      const res = await api.get(`/projects/${id}/synctex/edit`, { params: position });
       const { file, line } = res.data.data;
       if (!file) return; // location resolved to a class/package file
-      if (file === activeFileRef.current) {
-        editorApiRef.current?.scrollToLine(line);
-      } else {
-        pendingJumpLine.current = line;
-        openFile(file); // gives the file its own tab, not just the editor content
-      }
+      showSourceLine(file, line);
     } catch (err) {
       // 404 = not compiled yet / no mapping at that spot - silently ignore
       if (err.response?.status !== 404) console.error('SyncTeX edit failed', err);
@@ -891,33 +924,49 @@ export default function EditorView() {
   // Compile log entry clicked: open its file and go to the line
   const handleLogJump = ({ file, line }) => {
     if (!file || line == null) return;
-    if (file === activeFileRef.current && contentPathRef.current === file) {
+    showSourceLine(file, line);
+  };
+
+  // Go to a line of a project file (from a double-click in the PDF or a
+  // click in the log). In the "PDF only" layout the editor is not on
+  // screen: the layout goes back to split, or the jump would happen out of
+  // sight.
+  const showSourceLine = (file, line) => {
+    const editorHidden = workspaceMode === 'pdf';
+    if (editorHidden) setWorkspaceMode('split');
+    if (!editorHidden && file === activeFileRef.current && contentPathRef.current === file) {
       editorApiRef.current?.scrollToLine(line);
     } else {
       pendingJumpLine.current = line;
-      openFile(file);
+      // Gives the file its own tab, not just the editor content. For the
+      // file already open, the jump runs once the editor is back.
+      if (file !== activeFileRef.current) openFile(file);
     }
   };
 
-  // Apply a pending jump once the newly opened file's content is in
+  // Apply a pending jump once the newly opened file's content is in (and
+  // the editor is on screen).
   const pendingJumpLine = useRef(null);
   useEffect(() => {
-    if (pendingJumpLine.current != null && !loading) {
+    if (pendingJumpLine.current != null && !loading && workspaceMode !== 'pdf') {
       const line = pendingJumpLine.current;
       pendingJumpLine.current = null;
       // next tick: let CodeMirror receive the new doc first
       setTimeout(() => editorApiRef.current?.scrollToLine(line), 50);
     }
-  }, [loading, content]);
+  }, [loading, content, workspaceMode]);
 
   // --- SyncTeX forward search: cursor line -> PDF position (Ctrl+Alt+J) ---
   const handleSyncView = async () => {
     const line = editorApiRef.current?.getCursorLine?.();
     if (!line) return;
     try {
-      const res = await api.get(`/projects/${id}/synctex/view`, {
-        params: { file: activeFileRef.current, line },
-      });
+      const params = { file: activeFileRef.current, line };
+      let res = await api.get(`/projects/${id}/synctex/view`, { params });
+      // The line is on a page the viewer shows turned (a landscape page):
+      // ask again for the place as it is on screen.
+      const turned = pdfViewerRef.current?.turnedPage?.(res.data.data.page);
+      if (turned) res = await api.get(`/projects/${id}/synctex/view`, { params: { ...params, ...turned } });
       pdfViewerRef.current?.jumpTo(res.data.data);
     } catch (err) {
       if (err.response?.status !== 404) console.error('SyncTeX view failed', err);
@@ -947,8 +996,19 @@ export default function EditorView() {
   ) || null;
 
   const handleHistoryRestored = useCallback(async (result) => {
-    trackerRef.current?.dropWaiting(); // typed on top of the version that was restored away
     historyGenerationRef.current = result.generation ?? historyGenerationRef.current;
+    if (result.path) {
+      // One file was restored. Only text typed on top of that file no
+      // longer applies; the other files, and what was typed in them
+      // meanwhile, stay as they are (the open one is not reloaded, so its
+      // cursor and undo history stay too).
+      trackerRef.current?.dropWaiting((path) => path === result.path);
+      setTreeVersion((version) => version + 1);
+      if (activeFileRef.current === result.path) setProjectContentVersion((version) => version + 1);
+      await Promise.all([refreshCompletionIndex(), refreshCompileScopes()]);
+      return;
+    }
+    trackerRef.current?.dropWaiting(); // typed on top of the version that was restored away
 
     const restoredFiles = result.files || [];
     const preferred = restoredFiles.includes(activeFileRef.current)
@@ -964,6 +1024,7 @@ export default function EditorView() {
     });
     setActiveFile(preferred);
     setProjectContentVersion((version) => version + 1);
+    setTreeVersion((version) => version + 1);
     await Promise.all([refreshCompletionIndex(), refreshCompileScopes()]);
   }, [project?.main_file, refreshCompletionIndex, refreshCompileScopes]);
 
@@ -1019,7 +1080,7 @@ export default function EditorView() {
          <div className={`h-full border-r border-line z-10 transition-all ${isSidebarOpen ? '' : 'hidden'}`}>
             <div className={sidebarMode === 'source' ? 'h-full' : 'hidden'}>
               <Sidebar
-                 key={`source-${projectContentVersion}`}
+                 key={`source-${treeVersion}`}
                  projectId={id}
                  activeFile={activeFile}
                  onSelectFile={openFile}
@@ -1052,6 +1113,8 @@ export default function EditorView() {
           onEditorCommand={(command) => editorApiRef.current?.runCommand(command)}
           lastSaved={lastSaved}
           saveProblem={saveProblem}
+          saveRetrying={saveRetrying}
+          compileFailed={compileFailed}
           compiling={compiling}
           previewIsDraft={compiledDraft}
           previewScope={compiledScope}
@@ -1183,6 +1246,34 @@ export default function EditorView() {
                            ) : (
                              <div className="flex-1 flex items-center justify-center text-muted animate-pulse">Loading PDF...</div>
                            )}
+                         </div>
+                       );
+                     }
+                     if (fileLoadError && fileLoadError.path === activeFile) {
+                       return (
+                         <div className="flex items-center justify-center h-full bg-well p-6">
+                           <div className="max-w-md text-center space-y-3" role="alert">
+                             <div className="text-muted text-xs uppercase tracking-widest font-bold">{activeFile}</div>
+                             <p className="text-ink font-semibold">
+                               {fileLoadError.unreadable ? 'This file cannot be shown here' : 'This file could not be opened'}
+                             </p>
+                             <p className="text-sm text-muted">{fileLoadError.message}</p>
+                             {fileLoadError.unreadable ? (
+                               <a
+                                 href={`${api.defaults.baseURL}${projectFileUrl(id, activeFile)}?download=1`}
+                                 className="inline-block text-sm font-semibold text-accent hover:underline"
+                               >
+                                 Download {activeFile.split('/').pop()}
+                               </a>
+                             ) : (
+                               <button
+                                 onClick={() => setProjectContentVersion((version) => version + 1)}
+                                 className="inline-block text-sm font-semibold text-accent hover:underline"
+                               >
+                                 Try again
+                               </button>
+                             )}
+                           </div>
                          </div>
                        );
                      }

@@ -10,8 +10,11 @@ const LEVEL = { addpart: 'part', addchap: 'chapter', addsec: 'section' };
 const SKIP_START = /\\begin\s*\{(verbatim\*?|Verbatim\*?|lstlisting|minted|comment)\}|\\iffalse(?![a-zA-Z@])|\\verb(?![a-zA-Z@])\*?/g;
 // What TeX looks at while it skips a dead branch: conditionals (and comments).
 const CONDITIONAL = /\\(if[a-zA-Z@]*|else|fi)(?![a-zA-Z@])|\\[^]|%/g;
-// Commands named \if... that take braces and no \fi (ifthen, etoolbox).
+// Commands named \if... that are not TeX conditionals: they take braces and
+// no \fi (ifthen, etoolbox, babel, KOMA-Script), or are ordinary macros
+// (\iff, the "if and only if" arrow).
 const BRACE_STYLE_IF = new Set([
+  'iff', 'iflanguage', 'ifoot', 'ifthispageodd', 'ifstr',
   'ifthenelse', 'ifdef', 'ifundef', 'ifcsdef', 'ifcsundef', 'ifdefmacro', 'ifcsmacro',
   'ifdefempty', 'ifcsempty', 'ifdefvoid', 'ifcsvoid', 'ifdefstring', 'ifcsstring',
   'ifdefequal', 'ifcsequal', 'ifdefstrequal', 'ifstrequal', 'ifstrempty', 'ifblank',
@@ -22,6 +25,12 @@ const BRACE_STYLE_IF = new Set([
 ]);
 // "\let\ifdraft\iffalse" names a conditional; it does not start one.
 const LET_BEFORE = /\\let\s*\\[a-zA-Z@]+\s*=?\s*$/;
+// So do "\newif\ifdraft" and the first name after \let.
+const NAMED_BEFORE = /\\(?:newif|let)\s*$/;
+const namesConditional = (text, at) => {
+  const before = text.slice(Math.max(0, at - 80), at);
+  return NAMED_BEFORE.test(before) || LET_BEFORE.test(before);
+};
 
 // End of the environment `name` that begins before `from`.
 function endOfEnvironment(text, name, from) {
@@ -53,7 +62,7 @@ function endOfDeadBranch(text, from) {
       depth -= 1;
     } else if (match[1] === 'else') {
       if (depth === 0) return CONDITIONAL.lastIndex;
-    } else if (match[1] && !BRACE_STYLE_IF.has(match[1])) {
+    } else if (match[1] && !BRACE_STYLE_IF.has(match[1]) && !namesConditional(text, match.index)) {
       depth += 1;
     }
   }

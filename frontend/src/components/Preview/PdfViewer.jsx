@@ -51,6 +51,16 @@ function useDevicePixelRatio() {
  * otherwise the wrapper keeps its exact size as a placeholder, so a
  * 200-page thesis costs 200 empty divs, not 200 canvases.
  */
+// A page that is shown turned (a landscape page): how, for the SyncTeX
+// requests. The server then gives and takes positions as they are on
+// screen. Null for a page shown as it is.
+function turnedPage(page) {
+  const rotation = (((page?.rotate || 0) % 360) + 360) % 360;
+  if (!rotation) return null;
+  const [x0, y0, x1, y1] = page.view;
+  return { rotation, pw: x1 - x0, ph: y1 - y0 };
+}
+
 function PdfPage({ page, scale, dpr = 1, visible, highlight, onDoubleClickAt, onLink }) {
   const canvasRef = useRef(null);
   // Links on this page (table of contents, \ref, \cite, web addresses).
@@ -134,7 +144,7 @@ function PdfPage({ page, scale, dpr = 1, visible, highlight, onDoubleClickAt, on
     // Convert CSS px → PDF points (top-left origin, matching synctex)
     const x = (e.clientX - rect.left) / scale;
     const y = (e.clientY - rect.top) / scale;
-    onDoubleClickAt({ page: page.pageNumber, x, y });
+    onDoubleClickAt({ page: page.pageNumber, x, y, ...turnedPage(page) });
   };
 
   return (
@@ -356,7 +366,9 @@ const PdfViewer = forwardRef(function PdfViewer(
       clearTimeout(highlightTimer.current);
       highlightTimer.current = setTimeout(() => setHighlight(null), 2400);
     },
-  }), [scale]);
+    /** How page `number` is shown when it is shown turned, else null. */
+    turnedPage: (number) => turnedPage(pages[number - 1]),
+  }), [scale, pages]);
 
   useEffect(() => () => clearTimeout(highlightTimer.current), []);
   useEffect(() => () => clearTimeout(linkTimer.current), []);

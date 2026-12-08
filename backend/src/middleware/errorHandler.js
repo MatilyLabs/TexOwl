@@ -15,6 +15,10 @@ const PUBLIC_CODES = new Set(['HISTORY_UNAVAILABLE', 'GITHUB_NOT_CONFIGURED', 'G
 export function errorHandler(err, req, res, _next) {
   logger.error(`[${req.method} ${req.path}] ${err.message}`);
 
+  // A request body that is not valid JSON: say so, without the parser's text.
+  if (err.type === 'entity.parse.failed') {
+    return res.status(400).json({ error: 'BadRequest', message: 'The request is not valid JSON.' });
+  }
   const explicit = err.status || err.statusCode;
   const status = explicit || 500;
   res.status(status).json({

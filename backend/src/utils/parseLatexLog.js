@@ -18,9 +18,11 @@
  */
 
 // TeX hard-wraps log lines at max_print_line (79 characters by default).
-const WRAP_WIDTH = 79;
+// LuaTeX breaks some of its lines, error lines with a long path among them,
+// after 80.
+const WRAP_WIDTHS = [79, 80];
 
-const isWrapped = (line) => line.length === WRAP_WIDTH || Buffer.byteLength(line, 'utf8') === WRAP_WIDTH;
+const isWrapped = (line) => WRAP_WIDTHS.includes(line.length) || WRAP_WIDTHS.includes(Buffer.byteLength(line, 'utf8'));
 
 /** Join physical log lines that TeX split at the wrap width. */
 export function unwrapLog(logText) {

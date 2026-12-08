@@ -29,7 +29,7 @@ const layoutOptions = [
 
 export default function EditorToolbar({
   onCompile, onStopCompile, onCompileDraft, onCompileScope, onCompileClean, onSave, onJumpToPdf, onEditorCommand,
-  lastSaved, saveProblem = null, compiling, previewIsDraft = false, previewScope = null,
+  lastSaved, saveProblem = null, saveRetrying = true, compileFailed = false, compiling, previewIsDraft = false, previewScope = null,
   currentCompileScope = null, compileScopeCount = 0, compileScopeReason = null,
   workspaceMode = 'split', onWorkspaceModeChange,
   focusMode = false, onFocusModeChange, onOpenPdf,
@@ -76,10 +76,12 @@ export default function EditorToolbar({
         {saveProblem ? (
           <span
             role="alert"
-            title={`${saveProblem} TexOwl keeps your text and tries again.`}
+            title={saveRetrying
+              ? `${saveProblem} TexOwl keeps your text and tries again.`
+              : `${saveProblem} The text stays in the editor, but it is not in the file.`}
             className="ml-2 rounded-full border border-danger/40 bg-danger/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-danger"
           >
-            Not saved · retrying
+            {saveRetrying ? 'Not saved · retrying' : 'Not saved'}
           </span>
         ) : lastSaved && (
           <span className="text-[10px] text-good font-bold ml-2 opacity-80 hidden sm:inline-block uppercase tracking-wider">
@@ -104,6 +106,15 @@ export default function EditorToolbar({
       </div>
 
       <div className="flex items-center gap-2">
+        {compileFailed && !compiling && workspaceMode === 'source' && (
+          <button
+            onClick={() => onWorkspaceModeChange?.('split')}
+            title="The last compile ended with errors. Show the PDF pane, where the log is."
+            className="rounded-full border border-danger/40 bg-danger/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-danger transition-colors hover:bg-danger/20"
+          >
+            Compile failed · show log
+          </button>
+        )}
         {previewScope && (
           <span
             title={`Partial preview: ${previewScope.path}`}

@@ -251,3 +251,15 @@ test('latexmk skipping BibTeX/Biber because a .bib is missing is an error', () =
   assert.deepEqual(parseLatexmkBibMessages(fixture('biber-nofile.latexmk.txt')), expected);
   assert.deepEqual(parseLatexmkBibMessages(fixture('bib-malformed.latexmk.txt')), []);
 });
+
+test('LuaTeX wraps a long error line after 80 characters: the file is still found', () => {
+  const root = 'C:/Users/someone/AppData/Roaming/org.matily.texowl/projects/0a9e7dac-82f0-428d-93d0-904e9ff8d8e1';
+  const error = `${root}/chapters/intro.tex:3: Undefined control sequence.`;
+  const wrapped = [error.slice(0, 80), error.slice(80, 160), error.slice(160)].filter(Boolean);
+  assert.equal(wrapped[0].length, 80);
+  const log = ['This is LuaHBTeX', ...wrapped, 'l.3 Bad \\undefinedcmd', '                    here.', ''].join('\n');
+  assert.deepEqual(
+    parseLatexLog(log, { rootDirs: [root] }).map((e) => [e.file, e.line, e.message]),
+    [['chapters/intro.tex', 3, 'Undefined control sequence.']],
+  );
+});

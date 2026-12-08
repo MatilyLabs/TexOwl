@@ -12,7 +12,10 @@ import {
   getProjectGeneration,
   scheduleProjectCheckpoint,
 } from '../services/historyService.js';
-import { checkSaveConflict, recordSave } from '../services/fileVersions.js';
+import {
+  checkSaveConflict, recordSave, keepLineEndings, isNotUtf8File, NOT_UTF8_MESSAGE,
+} from '../services/fileVersions.js';
+import { PROJECT_FOLDER_MISSING, projectFolderExists } from '../middleware/validateProject.js';
 import { describeWriteError, writeFileAtomic } from '../utils/atomicWrite.js';
 
 export function handleAutoSave(data, ws) {
@@ -32,6 +35,8 @@ export function handleAutoSave(data, ws) {
       || !db.prepare('SELECT id FROM projects WHERE id = ?').get(projectId)) {
     return reply({ type: 'error', message: 'Unknown project' });
   }
+
+  if (!projectFolderExists(projectId)) return reply({ type: 'error', message: PROJECT_FOLDER_MISSING });
 
   const generation = getProjectGeneration(projectId);
   if (data.generation != null && Number(data.generation) !== generation) {
@@ -53,13 +58,15 @@ export function handleAutoSave(data, ws) {
   if (!absolutePath) return reply({ type: 'error', message: 'Invalid path' });
 
   try {
-    const conflict = checkSaveConflict(absolutePath, data);
+    if (isNotUtf8File(absolutePath)) return reply({ type: 'error', message: NOT_UTF8_MESSAGE });
+    const text = keepLineEndings(absolutePath, content);
+    const conflict = checkSaveConflict(absolutePath, { ...data, content: text });
     if (conflict) {
       return reply({ type: 'conflict', path: validation.path, ...conflict });
     }
     const exists = fs.existsSync(absolutePath);
     const oldSize = exists ? fs.statSync(absolutePath).size : 0;
-    const contentBytes = Buffer.byteLength(content, 'utf8');
+    const contentBytes = Buffer.byteLength(text, 'utf8');
     const capacityError = checkProjectCapacity(projectId, {
       additionalFiles: exists ? 0 : 1,
       additionalBytes: contentBytes,
@@ -70,8 +77,8 @@ export function handleAutoSave(data, ws) {
     // Create parent dirs if needed — a save should never fail because the
     // file is new.
     fs.mkdirSync(path.dirname(absolutePath), { recursive: true });
-    writeFileAtomic(absolutePath, content);
-    const version = recordSave(absolutePath, { clientId: data.clientId, content });
+    writeFileAtomic(absolutePath, text);
+    const version = recordSave(absolutePath, { clientId: data.clientId, content: text });
     scheduleProjectCheckpoint(projectId, { trigger: 'autosave', message: `Edit ${validation.path}` });
     reply({
       type: 'saved',

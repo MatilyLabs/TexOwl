@@ -19,6 +19,7 @@ import { Tag } from '@lezer/highlight';
  */
 export const texMath = Tag.define();
 export const texOption = Tag.define();
+export const texVerbatim = Tag.define(); // \verb|...|: shown as plain text
 
 const STRUCTURE = new Set([
   'documentclass', 'usepackage', 'RequirePackage', 'begin', 'end',
@@ -36,11 +37,15 @@ const REFERENCE = new Set([
   'label', 'ref', 'eqref', 'pageref', 'autoref', 'cref', 'Cref', 'nameref', 'vref',
   'cite', 'citep', 'citet', 'textcite', 'parencite', 'autocite', 'footcite', 'citeauthor', 'citeyear', 'nocite',
   'input', 'include', 'includeonly', 'subfile', 'includegraphics', 'addbibresource', 'bibliography',
-  'url', 'href',
+  'url', 'href', 'path', 'nolinkurl',
 ]);
+// Their argument is a URL or a path: % is an ordinary character there.
+const URL_LIKE = new Set(['url', 'href', 'path', 'nolinkurl']);
+// \verb|...| and \lstinline|...|: literal text between two delimiters.
+const INLINE_VERBATIM = new Set(['verb', 'lstinline']);
 const MATH_ENV = /^(equation|align|alignat|gather|multline|flalign|eqnarray|displaymath|math|split)\*?$/;
 
-function startLatex() {
+export function startLatex() {
   return {
     math: null,      // null | '$' | '$$' | 'paren' | 'bracket' | 'env'
     pending: null,   // token type for the next {group}: 'heading' | 'labelName' | 'typeName'
@@ -49,11 +54,32 @@ function startLatex() {
     argDepth: 0,
     argText: '',
     argEnv: null,    // the \begin or \end this group belongs to
+    literal: false,  // the next (or current) colored {group} is a URL: % is text
+    verbatim: null,  // 'verb' | 'lstinline' right after that command
     option: false,   // inside [ ... ]
   };
 }
 
-function latexToken(stream, state) {
+export function latexToken(stream, state) {
+  // Right after \verb or \lstinline: the text up to the closing delimiter
+  // is literal (a % in it starts no comment, a { opens nothing).
+  if (state.verbatim) {
+    const command = state.verbatim;
+    state.verbatim = null;
+    if (!stream.sol()) {
+      if (command === 'lstinline') stream.match(/^\[[^\]]*\]/);
+      const delimiter = stream.peek();
+      const braces = command === 'lstinline' && delimiter === '{';
+      if (delimiter && !/[\sA-Za-z]/.test(delimiter) && !braces) {
+        stream.next();
+        if (stream.skipTo(delimiter)) stream.next();
+        else stream.skipToEnd();
+        return 'texVerbatim';
+      }
+      if (stream.pos > stream.start) return 'texOption';
+    }
+  }
+
   // Inside a colored argument such as \section{...} or \label{...}.
   if (state.arg) {
     const ch = stream.peek();
@@ -67,12 +93,13 @@ function latexToken(stream, state) {
         state.arg = null;
         state.argEnv = null;
         state.argText = '';
+        state.literal = false;
         return 'bracket';
       }
       return 'bracket';
     }
     if (ch === '{') { stream.next(); state.argDepth += 1; return 'bracket'; }
-    if (ch === '%' ) { stream.skipToEnd(); return 'comment'; }
+    if (ch === '%' && !state.literal) { stream.skipToEnd(); return 'comment'; }
     if (ch === '\\' && state.arg === 'heading') {
       stream.next();
       if (!stream.match(/^[a-zA-Z@]+\*?/)) stream.next();
@@ -84,7 +111,7 @@ function latexToken(stream, state) {
       return 'texMath';
     }
     const start = stream.pos;
-    stream.eatWhile(state.arg === 'heading' ? /[^{}%\\$]/ : /[^{}%]/);
+    stream.eatWhile(state.arg === 'heading' ? /[^{}%\\$]/ : state.literal ? /[^{}]/ : /[^{}%]/);
     if (stream.pos === start) stream.next();
     state.argText += stream.string.slice(start, stream.pos);
     return state.arg;
@@ -125,6 +152,8 @@ function latexToken(stream, state) {
     const name = word[0].replace(/\*$/, '');
     state.pending = null;
     state.envAction = null;
+    state.literal = URL_LIKE.has(name);
+    if (INLINE_VERBATIM.has(name)) state.verbatim = name;
     if (name === 'begin' || name === 'end') {
       state.envAction = name;
       state.pending = 'typeName';
@@ -192,7 +221,7 @@ export const latexLanguage = StreamLanguage.define({
   startState: startLatex,
   copyState: (s) => ({ ...s }),
   token: latexToken,
-  tokenTable: { texMath, texOption },
+  tokenTable: { texMath, texOption, texVerbatim },
   languageData: { commentTokens: { line: '%' } },
 });
 

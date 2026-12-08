@@ -79,8 +79,15 @@ export default function Header() {
     };
   }, []);
 
+  // Text typed just now is written first, so a copy or a download of the
+  // project holds it (the editor sets this while a project is open).
+  const saveFirst = async () => {
+    try { await window.texowlBeforeUpdate?.(); } catch { /* the copy is made from what is on disk */ }
+  };
+
   const duplicateProject = async () => {
     try {
+      await saveFirst();
       const response = await api.post(`/projects/${id}/duplicate`);
       if (response.data?.data?.id) navigate(`/app/editor/${response.data.data.id}`);
     } catch (error) {
@@ -98,7 +105,7 @@ export default function Header() {
       { label: 'New folder', icon: <FolderPlus size={14} />, onClick: () => dispatchEditorEvent('texowl:new-folder') },
       { label: 'Add files or folder', icon: <Upload size={14} />, onClick: () => dispatchEditorEvent('texowl:upload-file') },
       { divider: true },
-      { label: 'Download project source', icon: <FileArchive size={14} />, onClick: () => window.open(`${api.defaults.baseURL}/projects/${id}/zip`, '_blank') },
+      { label: 'Download project source', icon: <FileArchive size={14} />, onClick: async () => { await saveFirst(); window.open(`${api.defaults.baseURL}/projects/${id}/zip`, '_blank'); } },
       { label: 'Download compiled PDF', icon: <FileType size={14} />, onClick: () => window.open(`${api.defaults.baseURL}/projects/${id}/pdf?download=1`, '_blank') },
     ],
     View: [

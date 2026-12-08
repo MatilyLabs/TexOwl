@@ -151,3 +151,37 @@ test('parseGithubSource accepts common GitHub forms and nothing else', () => {
   assert.throws(() => parseGithubSource('octo/paper', '--upload-pack=x'), /branch/);
   assert.throws(() => parseGithubSource('https://github.com/octo/paper/tree/main/../../etc'), /Folder/);
 });
+
+// ---------------------------------------------------------------------------
+// QA round 7
+// ---------------------------------------------------------------------------
+
+test('names in a zip that are UTF-8 without the UTF-8 mark are read as UTF-8', async () => {
+  const names = ['figures/\u00dcbersicht.png', 'chapitres/introducci\u00f3n.tex', '\u56fe/\u7ae0.tex', 'main.tex'];
+  const zip = await makeZip(Object.fromEntries(names.map((name) => [name, name.endsWith('.png') ? PNG : doc()])));
+  // Clear the "names are UTF-8" bit of every entry, as the macOS Finder writes them.
+  let marked = 0;
+  for (let at = zip.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02])); at !== -1; at = zip.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]), at + 4)) {
+    const flags = zip.readUInt16LE(at + 8);
+    if (flags & 0x800) marked += 1;
+    zip.writeUInt16LE(flags & ~0x800, at + 8);
+  }
+  assert.ok(marked >= 3, 'the test zip had marked names to begin with');
+  assert.deepEqual(readZipEntries(zip).map((entry) => entry.path).sort(), [...names].sort());
+
+  // Bytes that are not UTF-8 still come through as a legacy code page.
+  const legacy = await makeZip({ 'cafe.tex': doc() });
+  const at = legacy.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+  legacy[at + 46 + 3] = 0xe9; // "caf" + 0xE9 (e acute in Latin-1), not valid UTF-8
+  assert.equal(readZipEntries(legacy)[0].path, 'caf\u00e9.tex');
+});
+
+test('a zip with a file and a folder of the same name keeps one and reports the other', async () => {
+  const entry = (name) => ({ path: name, size: 10, read: () => Buffer.from(doc()) });
+  for (const order of [['main.tex', 'a.tex', 'a.tex/b.tex'], ['main.tex', 'a.tex/b.tex', 'a.tex'], ['main.tex', 'A.tex/b.tex', 'a.tex']]) {
+    const { accepted, skipped } = selectProjectFiles(order.map(entry));
+    assert.equal(accepted.length, 2, JSON.stringify(accepted.map((file) => file.path)));
+    assert.equal(skipped.length, 1);
+    assert.equal(skipped[0].reason, 'a file and a folder have the same name');
+  }
+});

@@ -131,7 +131,8 @@ test('file write/read round-trip', async () => {
 
   const get = await jfetch(`${BASE}/projects/${projectId}/files/main.tex`);
   assert.equal(get.status, 200);
-  assert.equal(get.body.data, content);
+  // A file keeps the line ends it has on disk (the template's, here).
+  assert.equal(get.body.data.replace(/\r\n/g, '\n'), content);
 });
 
 test('completion index exposes project symbols and paths without source text', async () => {
@@ -279,6 +280,66 @@ test('inverse search: PDF position maps back to the source', async () => {
   assert.equal(status, 200);
   assert.equal(body.data.file, 'main.tex');
   assert.ok(body.data.line >= 3 && body.data.line <= 8, `round-trip line drifted: ${body.data.line}`);
+});
+
+test('search on a landscape page gives and takes positions as the viewer shows the page', async (t) => {
+  const created = await jfetch(`${BASE}/projects`, {
+    method: 'POST',
+    body: JSON.stringify({ name: 'Landscape Sync', template: 'article' }),
+  });
+  const id = created.body.data.id;
+  const lines = [
+    '\\documentclass{article}', // 1
+    '\\usepackage{pdflscape}', // 2
+    '\\begin{document}', // 3
+    'Portrait words on the first page.', // 4
+    '\\begin{landscape}', // 5
+    'Landscape first words.', // 6
+    '', // 7
+    '\\vspace*{6cm}', // 8
+    'Landscape lower words.', // 9
+    '\\end{landscape}', // 10
+    '\\end{document}', // 11
+  ];
+  await jfetch(`${BASE}/projects/${id}/files/main.tex`, {
+    method: 'PUT', body: JSON.stringify({ content: `${lines.join('\n')}\n` }),
+  });
+  const compiled = await jfetch(`${BASE}/compile`, { method: 'POST', body: JSON.stringify({ projectId: id }) });
+  if (!compiled.body.data.success) {
+    await jfetch(`${BASE}/projects/${id}`, { method: 'DELETE' });
+    t.skip('pdflscape is not installed here');
+    return;
+  }
+
+  // The page is US letter (612 x 792 points) and is shown turned: 792 wide, 612 high.
+  const shown = 'rotation=90&pw=612&ph=792';
+  const view = (line) => jfetch(`${BASE}/projects/${id}/synctex/view?file=main.tex&line=${line}&${shown}`);
+  const first = (await view(6)).body.data;
+  const lower = (await view(9)).body.data;
+  assert.equal(first.page, 2);
+  assert.equal(lower.page, 2);
+  for (const place of [first, lower]) {
+    assert.ok(place.h > 60 && place.h < 250, `starts near the left margin of the turned page: ${place.h}`);
+    assert.ok(place.v > 60 && place.v < 612, `inside the turned page's height: ${place.v}`);
+    assert.ok(place.h + place.width < 792, 'inside the turned page\'s width');
+  }
+  assert.ok(first.width > 300, 'a text line, as wide as the turned page body');
+  assert.ok(Math.abs(lower.v - first.v - 6 * 28.35) < 40, `6 cm lower on the page: ${first.v} -> ${lower.v}`);
+
+  // Without the turn the same line is reported outside the paper (as SyncTeX records it).
+  const raw = (await jfetch(`${BASE}/projects/${id}/synctex/view?file=main.tex&line=6`)).body.data;
+  assert.ok(raw.h + raw.width > 700, 'SyncTeX itself places the line beyond the right edge');
+
+  // A double-click on the words, where the viewer shows them.
+  for (const [place, line] of [[first, 6], [lower, 9]]) {
+    const back = await jfetch(
+      `${BASE}/projects/${id}/synctex/edit?page=2&x=${place.h + 30}&y=${place.v - 3}&${shown}`,
+    );
+    assert.equal(back.status, 200);
+    assert.equal(back.body.data.file, 'main.tex');
+    assert.equal(back.body.data.line, line);
+  }
+  await jfetch(`${BASE}/projects/${id}`, { method: 'DELETE' });
 });
 
 test('synctex on uncompiled project returns 404', async () => {

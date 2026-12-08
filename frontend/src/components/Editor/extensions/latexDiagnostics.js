@@ -9,6 +9,24 @@ const LITERAL_ENVIRONMENTS = new Set([
   'vquote',
 ]);
 
+// Commands whose first argument is a URL or a path: % # & _ ~ are ordinary
+// characters there.
+const URL_COMMAND = /^\\(?:url|path|nolinkurl|href)(?![A-Za-z@])\s*(?:\[[^\]\n]*\])?\s*\{/;
+
+// End of the {argument} that opens at open, or -1 when it is not closed
+// within the paragraph (the usual brace check then reports it).
+function endOfLiteralArgument(source, open) {
+  let depth = 0;
+  for (let index = open; index < source.length; index++) {
+    const char = source[index];
+    if (char === '\\') index++;
+    else if (char === '{') depth++;
+    else if (char === '}' && --depth === 0) return index + 1;
+    else if (char === '\n' && /^[ \t]*\n/.test(source.slice(index + 1, index + 80))) return -1;
+  }
+  return -1;
+}
+
 function isEscaped(source, index) {
   let slashes = 0;
   for (let cursor = index - 1; cursor >= 0 && source[cursor] === '\\'; cursor--) slashes++;
@@ -71,7 +89,20 @@ export function scanLatexDiagnostics(source) {
     }
 
     if (char === '\\' && !isEscaped(source, index)) {
-      const verb = /^\\verb\*?([^\sA-Za-z])/.exec(source.slice(index));
+      const ahead = source.slice(index, index + 200);
+      const url = URL_COMMAND.exec(ahead);
+      if (url) {
+        const end = endOfLiteralArgument(source, index + url[0].length - 1);
+        if (end > 0) {
+          index = end;
+          continue;
+        }
+      }
+
+      // \verb|...| and \lstinline|...| (listings; "{" is not a delimiter
+      // there: \lstinline{...} is an ordinary argument).
+      const verb = /^\\verb\*?([^\sA-Za-z])/.exec(ahead)
+        || /^\\lstinline(?![A-Za-z@])(?:\[[^\]\n]*\])?([^\sA-Za-z{[])/.exec(ahead);
       if (verb) {
         const delimiter = verb[1];
         const contentStart = index + verb[0].length;
@@ -79,7 +110,7 @@ export function scanLatexDiagnostics(source) {
         const boundary = lineEnd < 0 ? length : lineEnd;
         const closing = source.indexOf(delimiter, contentStart);
         if (closing < 0 || closing >= boundary) {
-          diagnostics.push(problem(index, length, `Unclosed \\verb delimiter "${delimiter}".`));
+          diagnostics.push(problem(index, length, `Unclosed ${verb[0].startsWith('\\lst') ? '\\lstinline' : '\\verb'} delimiter "${delimiter}".`));
           index = boundary;
         } else {
           index = closing + 1;

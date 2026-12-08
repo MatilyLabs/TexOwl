@@ -114,7 +114,10 @@ function open(server, { store = fakeStore(), clock = fakeClock(), project = 'p1'
     },
     storage,
     timers: clock,
-    onStatus: (status) => events.push(['status', status.problem]),
+    // 'held': marked as not saved, but not retried (the server refuses it).
+    onStatus: (status) => events.push(status.problem && !status.retrying
+      ? ['status', status.problem, 'held']
+      : ['status', status.problem]),
     onSaved: (info) => events.push(['saved', info.path]),
     onConflict: (info) => events.push(['conflict', info.path, info.reason, info.restored]),
     onRefused: (info) => events.push(['refused', info.path, info.status]),
@@ -520,13 +523,16 @@ test('a file the server refuses as too large is reported once and not sent again
   await clock.advance(60_000);
   assert.deepEqual(names(events, 'refused'), [['refused', 'big.tex', 413]]);
   assert.equal(server.log.length, 1, 'not sent again while it is no shorter');
-  assert.equal(tracker.hasProblem(), false, 'no stuck "Not saved" or leave prompt');
+  assert.equal(tracker.hasProblem(), true, 'leaving the page asks first: this text is not on disk');
+  assert.deepEqual(events.at(-1), ['status', 'status 413', 'held'], '"Not saved", without "retrying"');
   assert.deepEqual(kept(), {});
   assert.equal(openFile('big.tex'), 'x'.repeat(101), 'the editor still shows the typed text');
   server.status.clear();
   tracker.edit('big.tex', 'shorter');
   await clock.advance(1500);
   assert.equal(server.disk.get('big.tex'), 'shorter');
+  assert.equal(tracker.hasProblem(), false);
+  assert.deepEqual(names(events, 'status').at(-1), ['status', null], 'the mark goes when the text is saved');
 });
 
 test('a "not found" answer is reported so the editor can check whether the project is gone', async () => {
@@ -859,4 +865,64 @@ test('"Keep my version" whose write fails is retried without asking again while 
   assert.equal(names(events, 'conflict').length, 1);
   assert.equal(server.disk.get('main.tex'), 'mine, more');
   assert.equal(tracker.inspect('main.tex'), null);
+});
+
+test('restoring one file from History keeps text typed in the other files', async () => {
+  const server = fakeServer({ 'main.tex': 'main', 'other.tex': 'other' });
+  const { tracker, clock, openFile } = open(server);
+  openFile('main.tex');
+  openFile('other.tex');
+  tracker.edit('other.tex', 'typed in other, then restored away');
+  tracker.edit('main.tex', 'typed in main during the restore');
+  server.changeElsewhere('other.tex', 'other, restored');
+  tracker.dropWaiting((path) => path === 'other.tex');
+  await clock.advance(1500);
+  assert.equal(server.disk.get('other.tex'), 'other, restored');
+  assert.equal(server.disk.get('main.tex'), 'typed in main during the restore');
+  assert.equal(tracker.inspect('main.tex'), null);
+});
+
+test('a project whose folder is missing keeps the text and retries (it is not a final refusal)', async () => {
+  const server = fakeServer({ 'main.tex': 'old' });
+  const { tracker, clock, openFile, events, kept } = open(server);
+  openFile('main.tex');
+  server.status.set('main.tex', 410);
+  tracker.edit('main.tex', 'typed while the folder was away');
+  await clock.advance(1500);
+  assert.equal(names(events, 'refused').length, 0);
+  assert.equal(tracker.inspect('main.tex').state, STATE.FAILED);
+  assert.deepEqual(names(events, 'status').at(-1), ['status', 'status 410']);
+  assert.equal(kept()['main.tex'].content, 'typed while the folder was away');
+  server.status.clear(); // the folder is back
+  await clock.advance(4000);
+  assert.equal(server.disk.get('main.tex'), 'typed while the folder was away');
+  assert.deepEqual(kept(), {});
+});
+
+test('when the browser storage is full, an older kept copy does not stay behind', async () => {
+  const server = fakeServer({ 'main.tex': 'old', 'big.tex': 'old' });
+  const store = fakeStore();
+  const first = open(server, { store });
+  first.openFile('main.tex');
+  first.openFile('big.tex');
+  server.down = true;
+  first.tracker.edit('main.tex', 'first text');
+  await first.clock.advance(1500);
+  assert.equal(first.kept()['main.tex'].content, 'first text');
+
+  // From now on the storage takes no more than a few characters.
+  const setItem = store.setItem;
+  store.setItem = (key, value) => {
+    if (String(value).length > 120) throw new Error('QuotaExceededError');
+    setItem(key, value);
+  };
+  first.tracker.edit('main.tex', 'second text');
+  first.tracker.edit('big.tex', 'x'.repeat(500));
+  await first.clock.advance(1500);
+  assert.equal(first.kept()['main.tex'].content, 'second text', 'what fits is kept, and it is the newest text');
+  assert.equal(first.kept()['big.tex'], undefined);
+
+  first.tracker.edit('main.tex', 'y'.repeat(500));
+  await first.clock.advance(1500);
+  assert.deepEqual(first.kept(), {}, 'nothing fits: nothing older is left to come back');
 });

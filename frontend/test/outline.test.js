@@ -124,3 +124,30 @@ test('large and awkward sources are handled quickly', () => {
     assert.ok(ms < 1500, `${name} took ${Math.round(ms)} ms`);
   }
 });
+
+test('\\iff and \\newif\\ifdraft inside \\iffalse do not swallow its \\fi', () => {
+  assert.deepEqual(titles(lines(
+    '\\iffalse',
+    'An old proof: $a \\iff b$.',
+    '\\section{Hidden}',
+    '\\fi',
+    '\\section{After iff}',
+    '\\iffalse',
+    '\\newif\\ifdraft',
+    '\\let\\ifprint\\iftrue',
+    '\\ifoot{page \\thepage}',
+    '\\section{Hidden too}',
+    '\\fi',
+    '\\section{After newif}',
+  )), [['section', 'After iff'], ['section', 'After newif']]);
+});
+
+test('a real conditional inside \\iffalse still needs its own \\fi', () => {
+  assert.deepEqual(titles(lines(
+    '\\iffalse',
+    '\\ifdraft \\section{Hidden} \\fi',
+    '\\section{Still hidden}',
+    '\\fi',
+    '\\section{Shown}',
+  )), [['section', 'Shown']]);
+});

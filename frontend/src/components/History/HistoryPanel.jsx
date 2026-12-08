@@ -126,6 +126,8 @@ export default function HistoryPanel({ projectId, onBeforeRestore, onRestored })
     if (!label) return;
     setBusy(true);
     try {
+      // Text typed just now is written first, so the named version holds it.
+      await onBeforeRestore?.();
       await api.post(`/projects/${projectId}/history/checkpoints`, { label });
       await load();
     } catch (error) {

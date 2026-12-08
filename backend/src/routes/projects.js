@@ -5,11 +5,11 @@ import fs from 'fs';
 import path from 'path';
 import { copyTemplate } from '../services/templateService.js';
 import { exportFolderName, exportProjectAsZip } from '../services/exportService.js';
-import { getOutputPdfPath, cleanBuild } from '../services/compiler.js';
+import { getOutputPdfPath, cleanBuild, stopCompile } from '../services/compiler.js';
 import { scheduleProjectSync } from '../services/syncService.js';
 import { projectPath, resolveInProject, hasCustomLocation, registerProjectLocation } from '../config/paths.js';
 import { createProjectFolder, discardProjectFolder } from '../services/projectLocation.js';
-import { validateProject } from '../middleware/validateProject.js';
+import { validateProject, validateProjectRecord } from '../middleware/validateProject.js';
 import { TEMPLATES, COMPILERS } from '../../../shared/constants.js';
 import { ensureProjectHistory, removeProjectHistory } from '../services/historyService.js';
 import multer from 'multer';
@@ -217,6 +217,12 @@ const projectNameError = (name) => {
 router.put('/:id', validateProject, (req, res, next) => {
   const { description, compiler, main_file } = req.body;
   let { name } = req.body;
+  if (description != null && typeof description !== 'string') {
+    return res.status(400).json({ error: true, message: 'The description must be text.' });
+  }
+  if (main_file != null && typeof main_file !== 'string') {
+    return res.status(400).json({ error: true, message: 'The main document must be a file path.' });
+  }
   if (name != null) {
     const nameError = projectNameError(name);
     if (nameError) return res.status(400).json({ error: true, message: nameError });
@@ -254,25 +260,55 @@ router.put('/:id', validateProject, (req, res, next) => {
 // DELETE /api/projects/:id - delete project, its files, and build artifacts.
 // A project saved in a folder the user chose is only removed from TexOwl:
 // that folder and its files are never deleted.
-router.delete('/:id', validateProject, async (req, res, next) => {
+router.delete('/:id', validateProjectRecord, async (req, res, next) => {
   const { id } = req.project;
   const ownFolder = hasCustomLocation(id);
   try {
+    // A compile of this project holds its files open: stop it first.
+    stopCompile(id);
+
+    // The folder is set aside in one step before anything else changes: that
+    // either works for the whole folder or, while a program still holds a
+    // file in it (Windows), fails and leaves the project exactly as it was.
+    // Removing the list entry first used to leave the files behind with no
+    // way to delete them from TexOwl.
+    const folder = projectPath(id);
+    const aside = `${folder}.deleting-${Date.now()}`;
+    let setAside = false;
+    if (!ownFolder && fs.existsSync(folder)) {
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          fs.renameSync(folder, aside);
+          setAside = true;
+          break;
+        } catch (err) {
+          if (attempt >= 11) {
+            console.error('[delete project]', err.message);
+            return res.status(409).json({
+              error: true,
+              message: 'The project was not deleted: a program is still using its files. Close it (or wait for the compile to stop) and try again.',
+            });
+          }
+          await new Promise((r) => setTimeout(r, 500));
+        }
+      }
+    }
+
     db.prepare('DELETE FROM files WHERE project_id = ?').run(id);
     db.prepare('DELETE FROM compile_history WHERE project_id = ?').run(id);
     db.prepare('DELETE FROM projects WHERE id = ?').run(id);
     if (ownFolder) registerProjectLocation(id, null);
 
-    // A just-killed compiler may hold file locks for a moment (Windows):
-    // retry removal briefly instead of failing the whole request.
-    for (let attempt = 0; ; attempt++) {
+    // What is left is no longer part of any project; removal is retried
+    // briefly and a failure only leaves unused files behind.
+    for (let attempt = 0; attempt < 5; attempt += 1) {
       try {
-        if (!ownFolder) fs.rmSync(projectPath(id), { recursive: true, force: true });
+        if (setAside) fs.rmSync(aside, { recursive: true, force: true });
         cleanBuild(id);
         break;
       } catch (err) {
-        if (attempt >= 4) throw err;
-        await new Promise((r) => setTimeout(r, 500));
+        if (attempt === 4) console.error('[delete project] leftovers:', err.message);
+        else await new Promise((r) => setTimeout(r, 500));
       }
     }
 
@@ -290,8 +326,9 @@ router.post('/:id/duplicate', validateProject, async (req, res, next) => {
   const newId = uuidv4();
 
   try {
-    db.prepare('INSERT INTO projects (id, name, compiler, main_file, user_id) VALUES (?, ?, ?, ?, ?)').run(
-      newId, `${project.name} (Copy)`, project.compiler, project.main_file, project.user_id,
+    // The copy keeps the description, and its name stays within the limit.
+    db.prepare('INSERT INTO projects (id, name, description, compiler, main_file, user_id) VALUES (?, ?, ?, ?, ?, ?)').run(
+      newId, `${project.name.slice(0, 193)} (Copy)`, project.description || '', project.compiler, project.main_file, project.user_id,
     );
 
     // Project files only: a folder opened from disk may also hold a Git

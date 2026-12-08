@@ -14,7 +14,7 @@ import {
   checkProjectCapacity,
   extensionsMatch,
   isIgnoredBuildArtifact,
-  safeHeaderFilename,
+  attachmentHeader,
   uploadedFileName,
   validateFileBuffer,
   validateRelativePath,
@@ -22,7 +22,10 @@ import {
 } from '../security/filePolicy.js';
 import { buildProjectCompletionIndex } from '../services/completionIndex.js';
 import { flushProjectCheckpoint, scheduleProjectCheckpoint, tryProjectCheckpoint } from '../services/historyService.js';
-import { checkSaveConflict, contentVersion, recordSave } from '../services/fileVersions.js';
+import { isUtf8 } from 'node:buffer';
+import {
+  checkSaveConflict, contentVersion, recordSave, keepLineEndings, isNotUtf8File, NOT_UTF8_MESSAGE,
+} from '../services/fileVersions.js';
 import { describeWriteError, writeFileAtomic } from '../utils/atomicWrite.js';
 import { chooseMainFile } from '../services/projectImport.js';
 
@@ -180,7 +183,7 @@ router.get('/:path(*)', (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
 
     if (req.query.download) {
-      res.setHeader('Content-Disposition', `attachment; filename="${safeHeaderFilename(filePath)}"`);
+      res.setHeader('Content-Disposition', attachmentHeader(filePath));
       res.setHeader('Content-Type', mimeType || 'application/octet-stream');
       return stream().pipe(res);
     }
@@ -190,11 +193,17 @@ router.get('/:path(*)', (req, res) => {
       res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'");
       stream().pipe(res);
     } else if (TEXT_EXTENSIONS.has(ext)) {
-      const content = fs.readFileSync(absolutePath, 'utf-8');
+      const bytes = fs.readFileSync(absolutePath);
+      if (!isUtf8(bytes)) {
+        // Read as UTF-8, every accented letter would turn into a replacement
+        // character, and the first save would write those over the file.
+        return res.status(415).json({ error: true, code: 'NOT_UTF8', message: NOT_UTF8_MESSAGE });
+      }
+      const content = bytes.toString('utf-8');
       res.json({ data: content, version: contentVersion(content) });
     } else {
       // Legacy or unknown types are never interpreted by the API origin.
-      res.setHeader('Content-Disposition', `attachment; filename="${safeHeaderFilename(filePath)}"`);
+      res.setHeader('Content-Disposition', attachmentHeader(filePath));
       res.setHeader('Content-Type', 'application/octet-stream');
       stream().pipe(res);
     }
@@ -209,8 +218,9 @@ router.put('/:path(*)', async (req, res) => {
   const projectId = req.params.id;
   const filePath = req.params.path;
   const {
-    content, baseVersion, clientId, force, overVersion,
+    baseVersion, clientId, force, overVersion,
   } = req.body;
+  let { content } = req.body;
 
   const validation = validateRelativePath(filePath, { kind: 'file' });
   if (!validation.ok || !TEXT_EXTENSIONS.has(validation.extension)) {
@@ -223,6 +233,10 @@ router.put('/:path(*)', async (req, res) => {
   if (!absolutePath) return res.status(400).json({ error: true, message: 'Invalid path' });
 
   try {
+    if (isNotUtf8File(absolutePath)) {
+      return res.status(415).json({ error: true, code: 'NOT_UTF8', message: NOT_UTF8_MESSAGE });
+    }
+    content = keepLineEndings(absolutePath, content);
     const conflict = checkSaveConflict(absolutePath, {
       content, baseVersion, clientId, force, overVersion,
     });
@@ -282,6 +296,12 @@ router.put('/:path(*)', async (req, res) => {
  * names are capitalised. `target` need not exist yet: its nearest existing
  * parent decides.
  */
+// Windows and macOS do not tell "Main.tex" from "main.tex".
+const CASELESS_NAMES = process.platform !== 'linux';
+const foldCase = (name) => (CASELESS_NAMES ? String(name).toLowerCase() : String(name));
+const samePath = (a, b) => foldCase(a) === foldCase(b);
+const isInside = (file, folder) => foldCase(file).startsWith(`${foldCase(folder)}/`);
+
 function isInsideFolder(folder, target) {
   try {
     const real = fs.realpathSync.native(folder);
@@ -390,8 +410,8 @@ router.patch('/:path(*)/move', async (req, res) => {
     const mainFile = db.prepare('SELECT main_file FROM projects WHERE id = ?').get(projectId)?.main_file;
     if (mainFile) {
       let movedMain = null;
-      if (!wasDir && mainFile === oldRelPath) movedMain = validation.path;
-      if (wasDir && mainFile.startsWith(`${oldRelPath}/`)) movedMain = validation.path + mainFile.slice(oldRelPath.length);
+      if (!wasDir && samePath(mainFile, oldRelPath)) movedMain = validation.path;
+      if (wasDir && isInside(mainFile, oldRelPath)) movedMain = validation.path + mainFile.slice(oldRelPath.length);
       if (movedMain) {
         db.prepare('UPDATE projects SET main_file = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(movedMain, projectId);
       }
@@ -404,6 +424,9 @@ router.patch('/:path(*)/move', async (req, res) => {
 
     res.json({ success: true, oldPath: oldRelPath, newPath: validation.path });
   } catch (err) {
+    if (['ENOTDIR', 'EEXIST'].includes(err.code)) {
+      return res.status(409).json({ error: true, message: 'A file with that name is in the way.' });
+    }
     console.error(err);
     res.status(500).json({ error: true, message: 'Failed to move file' });
   }
@@ -581,6 +604,11 @@ router.delete('/:path(*)', async (req, res) => {
   if (!absolutePath || absolutePath === projectPath(projectId)) {
     return res.status(400).json({ error: true, message: 'Invalid path' });
   }
+  // A project kept in the user's own folder may be a Git repository of
+  // theirs: its Git data is never TexOwl's to delete (and not in History).
+  if (String(filePath).split('/').some((part) => part.toLowerCase() === '.git')) {
+    return res.status(400).json({ error: true, message: 'Git data cannot be deleted from TexOwl.' });
+  }
 
   try {
     if (!fs.existsSync(absolutePath)) {
@@ -598,7 +626,7 @@ router.delete('/:path(*)', async (req, res) => {
       console.error('[history pre-delete]', error.message);
       return res.status(503).json({
         error: true,
-        message: `Nothing was deleted: TexOwl could not save the safety copy in Project history first (${error.message.split('\n')[0]}).`,
+        message: 'Nothing was deleted: TexOwl could not save the safety copy in Project history first. Try again in a moment.',
       });
     }
 
@@ -619,7 +647,7 @@ router.delete('/:path(*)', async (req, res) => {
     // most likely remaining one, as an import does, so compiling still works.
     const mainFile = db.prepare('SELECT main_file FROM projects WHERE id = ?').get(projectId)?.main_file;
     let newMainFile;
-    if (mainFile && (mainFile === filePath || (isDir && mainFile.startsWith(`${filePath}/`)))) {
+    if (mainFile && (samePath(mainFile, filePath) || (isDir && isInside(mainFile, filePath)))) {
       newMainFile = chooseMainFile(projectPath(projectId));
       db.prepare('UPDATE projects SET main_file = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?')
         .run(newMainFile, projectId);

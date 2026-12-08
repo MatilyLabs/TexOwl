@@ -46,7 +46,9 @@ export function isIgnoredBuildArtifact(filePath) {
   return IGNORED_BUILD_SUFFIXES.some((suffix) => lowerName.endsWith(suffix));
 }
 
-const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+// Device names of Windows. A file with one of them cannot be opened by other
+// programs (Git among them), whatever follows the name: "con.tex", "con .tex".
+const WINDOWS_RESERVED_NAME = /^(con|prn|aux|nul|com[1-9\u00b9\u00b2\u00b3]|lpt[1-9\u00b9\u00b2\u00b3]|conin\$|conout\$) *(?:\.|$)/i;
 const CONTROL_OR_BIDI = /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u;
 const WINDOWS_FORBIDDEN = /[<>:"|?*]/u;
 
@@ -197,6 +199,20 @@ export function checkProjectCapacity(projectId, { additionalFiles = 0, additiona
 
 export function safeHeaderFilename(name) {
   return path.basename(name).replace(/["\r\n]/g, '_');
+}
+
+/**
+ * A Content-Disposition header for downloading `name`. Headers hold only
+ * Latin-1, so the real name goes in the encoded form (filename*) and a plain
+ * ASCII one beside it for old clients.
+ */
+export function attachmentHeader(name) {
+  const base = path.basename(name).replace(/[\r\n]/g, '_');
+  const extension = path.extname(base);
+  const plain = (text) => text.normalize('NFKD').replace(/[^ -~]/g, '').replace(/[\\"%;]/g, '_').trim();
+  const ascii = `${plain(base.slice(0, base.length - extension.length)) || 'file'}${plain(extension)}`;
+  const encoded = encodeURIComponent(base).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`;
 }
 
 /**

@@ -46,6 +46,17 @@ const QUIET_SKIP = /(^|\/)(__MACOSX|\.git|\.github|\.vscode|\.idea|node_modules)
  * List the files in a zip without extracting anything. Each entry's data is
  * inflated on demand, capped at its declared size (zip bombs stop there).
  */
+// Names of entries that are not marked as UTF-8. Many tools (the macOS
+// Finder among them) write UTF-8 without the mark, so that is tried first;
+// only bytes that are not valid UTF-8 are read as a legacy code page.
+function legacyEntryName(rawName) {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(rawName);
+  } catch {
+    return rawName.toString('latin1');
+  }
+}
+
 export function readZipEntries(buffer) {
   if (!Buffer.isBuffer(buffer) || buffer.length < 22) throw fail(400, 'This is not a valid .zip file.');
 
@@ -77,7 +88,7 @@ export function readZipEntries(buffer) {
     const unixMode = buffer.readUInt32LE(p + 38) >>> 16;
     const localOffset = buffer.readUInt32LE(p + 42);
     const rawName = buffer.subarray(p + 46, p + 46 + nameLength);
-    const name = (flags & 0x800 ? rawName.toString('utf8') : rawName.toString('latin1')).replace(/\\/g, '/');
+    const name = (flags & 0x800 ? rawName.toString('utf8') : legacyEntryName(rawName)).replace(/\\/g, '/');
     p += 46 + nameLength + extraLength + commentLength;
 
     if (name.endsWith('/')) continue; // directory
@@ -119,6 +130,7 @@ export function selectProjectFiles(candidates) {
   const accepted = [];
   const skipped = [];
   const seen = new Set();
+  const folders = new Set(); // folders of the files kept so far
   let bytes = 0;
   let otherFiles = 0;
 
@@ -134,6 +146,13 @@ export function selectProjectFiles(candidates) {
     }
     const key = check.path.toLowerCase(); // Windows and macOS ignore case
     if (seen.has(key)) { skipped.push({ path: check.path, reason: 'duplicate name' }); continue; }
+    // A file cannot have the name of a folder that holds other files, or sit
+    // inside something that is a file.
+    const parents = key.split('/').slice(0, -1).map((part, index, parts) => parts.slice(0, index + 1).join('/'));
+    if (folders.has(key) || parents.some((parent) => seen.has(parent))) {
+      skipped.push({ path: check.path, reason: 'a file and a folder have the same name' });
+      continue;
+    }
 
     const limit = BINARY_EXTENSIONS.has(check.extension) ? FILE_LIMITS.maxBinaryBytes : FILE_LIMITS.maxTextBytes;
     if (file.size > limit) { skipped.push({ path: check.path, reason: `larger than ${Math.floor(limit / 1024 / 1024)} MB` }); continue; }
@@ -151,6 +170,7 @@ export function selectProjectFiles(candidates) {
       throw fail(413, `This project is larger than ${Math.floor(FILE_LIMITS.maxProjectBytes / 1024 / 1024)} MB, TexOwl's limit for one project.`);
     }
     seen.add(key);
+    for (const parent of parents) folders.add(parent);
     accepted.push({ path: check.path, buffer });
   }
   return { accepted, skipped, otherFiles };

@@ -68,3 +68,28 @@ test('reports unclosed dollar and command-style math delimiters', () => {
   assert.ok(messages.some((message) => message.includes('Unclosed math delimiter $')));
   assert.ok(messages.some((message) => message.includes('Unclosed math delimiter \\[')));
 });
+
+test('a percent sign in a URL is part of the URL, not a comment', () => {
+  const source = String.raw`See \url{https://example.org/a%20b} and \href{https://example.org/q?x=1%2F2#top}{the page}.
+\path{C:/files/50%_done} \nolinkurl{example.org/%7Euser}
+\href{https://example.org/100%}{a {nested} title}
+`;
+  assert.deepEqual(scanLatexDiagnostics(source), []);
+});
+
+test('an unclosed URL argument is still reported', () => {
+  const source = String.raw`See \url{https://example.org/a%20b
+
+Next paragraph.
+`;
+  const diagnostics = scanLatexDiagnostics(source);
+  assert.equal(diagnostics.length, 1);
+  assert.match(diagnostics[0].message, /Unclosed opening brace/);
+});
+
+test('\\lstinline delimiters hold literal text', () => {
+  const source = String.raw`Use \lstinline|{| to open and \lstinline[language=C]!if (x) { % no!.
+\lstinline{balanced()} is an ordinary argument.
+`;
+  assert.deepEqual(scanLatexDiagnostics(source), []);
+});

@@ -1,6 +1,7 @@
 import { execFile } from 'child_process';
 import path from 'path';
 import fs from 'fs';
+import zlib from 'zlib';
 import { promisify } from 'util';
 import { projectPath, buildPath, resolveInProject } from '../config/paths.js';
 
@@ -30,6 +31,123 @@ function ensureSynctexFile(projectId, mainFile) {
   return outDir;
 }
 
+// --- Pages the viewer shows turned (landscape pages) ----------------------
+//
+// pdflscape marks a page as turned a quarter turn in the viewer and typesets
+// its contents turned the other way, so the reader sees them upright.
+// SyncTeX knows of neither turn: it records the contents as TeX laid them
+// out, not turned, starting at the point they are turned around (so mostly
+// beyond the right edge of the paper). What the viewer shows is that layout
+// moved by a fixed distance, which follows from that point alone.
+
+const SP_PER_POINT = 65781.76; // TeX scaled points in one PDF point
+const MIN_TURNED_SIZE = 144; // points; turned page contents are much larger
+const turnedOrigins = new Map(); // synctex file -> { stamp, pages: Map(page -> {h, v}) }
+
+/**
+ * For every page with turned contents: the point they are turned around, in
+ * PDF points from the top left of the page as TeX made it.
+ *
+ * The turned box is recognised by where TeX thinks it is: a large box that
+ * starts at (or beyond) the right edge of the box holding it.
+ */
+export function findTurnedOrigins(synctexText) {
+  const header = (name, fallback) => {
+    const match = new RegExp(`^${name}:(-?\\d+)`, 'm').exec(synctexText.slice(0, 20000));
+    return match ? Number(match[1]) : fallback;
+  };
+  const scale = (header('Unit', 1) * header('Magnification', 1000)) / 1000 / SP_PER_POINT;
+  const pages = new Map();
+  let page = 0;
+  let stack = [];
+  let start = synctexText.indexOf('\n{');
+  while (start !== -1 && start < synctexText.length) {
+    let end = synctexText.indexOf('\n', start + 1);
+    if (end === -1) end = synctexText.length;
+    const kind = synctexText[start + 1];
+    if (kind === '{') {
+      page = Number(synctexText.slice(start + 2, end));
+      stack = [];
+    } else if (kind === '}') {
+      page = 0;
+    } else if (page && !pages.has(page)) {
+      if (kind === '[' || kind === '(') {
+        const match = /^.\d+,\d+(?:,\d+)?:(-?\d+),(-?\d+):(-?\d+),(-?\d+),/.exec(synctexText.slice(start + 1, end));
+        const box = match
+          ? { h: match[1] * scale, v: match[2] * scale, width: match[3] * scale, height: match[4] * scale }
+          : { h: 0, v: 0, width: 0, height: 0 };
+        let holder = null;
+        for (let index = stack.length - 1; index >= 0 && !holder; index -= 1) {
+          if (stack[index].width > 0) holder = stack[index];
+        }
+        if (holder && box.width > MIN_TURNED_SIZE && box.height > MIN_TURNED_SIZE
+          && box.h >= holder.h + holder.width - 1) {
+          pages.set(page, { h: box.h, v: box.v });
+        }
+        stack.push(box);
+      } else if (kind === ']' || kind === ')') {
+        stack.pop();
+      }
+    }
+    start = end;
+  }
+  return pages;
+}
+
+function turnedOriginOf(gzPath, page) {
+  try {
+    const stat = fs.statSync(gzPath);
+    const stamp = `${stat.mtimeMs}:${stat.size}`;
+    let known = turnedOrigins.get(gzPath);
+    if (!known || known.stamp !== stamp) {
+      const text = zlib.gunzipSync(fs.readFileSync(gzPath)).toString('latin1');
+      known = { stamp, pages: findTurnedOrigins(text) };
+      turnedOrigins.clear(); // one file is enough: the project being worked on
+      turnedOrigins.set(gzPath, known);
+    }
+    return known.pages.get(page) || null;
+  } catch {
+    return null;
+  }
+}
+
+// How far the viewer's picture of a turned page is from SyncTeX's layout.
+const turnedShift = (shown, origin) => ({
+  x: shown.height - origin.h - origin.v,
+  y: origin.h - origin.v,
+});
+
+/**
+ * A point of the page as the viewer shows it -> the point SyncTeX knows.
+ * `shown`: { rotation: 90 | 180 | 270 (clockwise), width, height } with the
+ * size of the page before it is turned, in points. `origin`: see above.
+ */
+export function fromShownPoint(shown, origin, x, y) {
+  if (!shown) return { x, y };
+  if (shown.rotation === 90 && origin) {
+    const shift = turnedShift(shown, origin);
+    return { x: x - shift.x, y: y - shift.y };
+  }
+  // The page is turned and its contents are not.
+  if (shown.rotation === 90) return { x: y, y: shown.height - x };
+  if (shown.rotation === 180) return { x: shown.width - x, y: shown.height - y };
+  if (shown.rotation === 270) return { x: shown.width - y, y: x };
+  return { x, y };
+}
+
+/** The point SyncTeX knows -> the point of the page as the viewer shows it. */
+export function toShownPoint(shown, origin, x, y) {
+  if (!shown) return { x, y };
+  if (shown.rotation === 90 && origin) {
+    const shift = turnedShift(shown, origin);
+    return { x: x + shift.x, y: y + shift.y };
+  }
+  if (shown.rotation === 90) return { x: shown.height - y, y: x };
+  if (shown.rotation === 180) return { x: shown.width - x, y: shown.height - y };
+  if (shown.rotation === 270) return { x: y, y: shown.width - x };
+  return { x, y };
+}
+
 async function runSynctex(args, cwd) {
   const { stdout } = await execFileP('synctex', args, {
     cwd, timeout: 15000, windowsHide: true,
@@ -39,16 +157,20 @@ async function runSynctex(args, cwd) {
 
 /**
  * PDF position → source location (inverse search).
+ * `shown` says how the viewer shows the page when it shows it turned (see
+ * fromShownPoint); x and y are then a point of that picture.
  * @returns {{file: string|null, line: number, column: number}}
  *          file is project-relative, or null if outside the project
  *          (e.g. a class/package file).
  */
-export async function syncEdit(projectId, mainFile, page, x, y) {
+export async function syncEdit(projectId, mainFile, page, x, y, shown = null) {
   const outDir = ensureSynctexFile(projectId, mainFile);
   const pdfName = `${baseOf(mainFile)}.pdf`;
+  const origin = shown ? turnedOriginOf(path.join(outDir, `${baseOf(mainFile)}.synctex.gz`), page) : null;
+  const point = fromShownPoint(shown, origin, x, y);
 
   const stdout = await runSynctex(
-    ['edit', '-o', `${page}:${x}:${y}:${pdfName}`], outDir,
+    ['edit', '-o', `${page}:${point.x}:${point.y}:${pdfName}`], outDir,
   );
 
   const input = /^Input:(.+)$/m.exec(stdout)?.[1]?.trim();
@@ -74,10 +196,12 @@ export async function syncEdit(projectId, mainFile, page, x, y) {
 
 /**
  * Source location → PDF position (forward search).
+ * With `shown` (how the viewer shows the page the line is on, see
+ * fromShownPoint) the answer is a place in that picture.
  * @returns {{page: number, x, y, h, v, width, height}} coordinates in
  *          PDF points, top-left origin; h/v is the containing box origin.
  */
-export async function syncView(projectId, mainFile, file, line, column = 1) {
+export async function syncView(projectId, mainFile, file, line, column = 1, shown = null) {
   const outDir = ensureSynctexFile(projectId, mainFile);
   const pdfName = `${baseOf(mainFile)}.pdf`;
 
@@ -101,10 +225,40 @@ export async function syncView(projectId, mainFile, file, line, column = 1) {
     throw err;
   }
 
-  return {
+  const found = {
     page,
     x: num('x'), y: num('y'),
     h: num('h'), v: num('v'),
     width: num('W'), height: num('H'),
+  };
+  // SyncTeX sometimes names a box that does not hold the place it found (an
+  // empty box around turned contents, for one). The place itself is right
+  // and lies on the baseline: mark one text line there, at the viewer's
+  // default width.
+  const holds = found.width > 0
+    && found.x >= found.h - 1 && found.x <= found.h + found.width + 1
+    && found.y >= found.v - found.height - 2 && found.y <= found.v + 2;
+  if (!holds && Number.isFinite(found.x) && Number.isFinite(found.y)) {
+    found.h = found.x;
+    found.v = found.y + 2;
+    found.width = 0;
+    found.height = 10;
+  }
+  if (!shown) return found;
+
+  const origin = turnedOriginOf(path.join(outDir, `${baseOf(mainFile)}.synctex.gz`), page);
+  const point = toShownPoint(shown, origin, found.x, found.y);
+  // The box: its corner above the start of the baseline and the one at the
+  // end of the baseline, as shown.
+  const one = toShownPoint(shown, origin, found.h, found.v - found.height);
+  const other = toShownPoint(shown, origin, found.h + found.width, found.v);
+  return {
+    page,
+    x: point.x,
+    y: point.y,
+    h: Math.min(one.x, other.x),
+    v: Math.max(one.y, other.y),
+    width: Math.abs(other.x - one.x),
+    height: Math.abs(other.y - one.y),
   };
 }

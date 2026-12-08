@@ -8,7 +8,7 @@ import {
   projectPath,
   repositoryPath,
 } from '../config/paths.js';
-import { IGNORED_BUILD_SUFFIXES, validateRelativePath } from '../security/filePolicy.js';
+import { IGNORED_BUILD_SUFFIXES, isIgnoredBuildArtifact, validateRelativePath } from '../security/filePolicy.js';
 import { getObjectStore, getObjectStoreStatus } from './objectStore.js';
 
 const execFileAsync = promisify(execFile);
@@ -60,7 +60,9 @@ function enqueue(projectId, operation) {
 
 function gitArgs(projectId, args, { workTree = true } = {}) {
   // core.longpaths: deep thesis folders pass Windows' 260-character limit.
-  const base = ['-c', 'core.longpaths=true', `--git-dir=${repositoryPath(projectId)}`];
+  // core.quotePath: file names with accents or non-Latin letters are printed
+  // as they are, not as "\303\234bersicht.tex".
+  const base = ['-c', 'core.longpaths=true', '-c', 'core.quotePath=false', `--git-dir=${repositoryPath(projectId)}`];
   if (workTree) base.push(`--work-tree=${projectPath(projectId)}`);
   return [...base, ...args];
 }
@@ -79,6 +81,18 @@ async function runGit(projectId, args, options = {}) {
     },
   });
   return result.stdout;
+}
+
+/** runGit with text for the command's standard input (lists of paths). */
+async function runGitWithInput(projectId, args, input) {
+  const running = execFileAsync(GIT, gitArgs(projectId, args), {
+    windowsHide: true,
+    encoding: 'utf8',
+    maxBuffer: MAX_GIT_OUTPUT,
+  });
+  running.child.stdin.on('error', () => {}); // git ended first: its exit code tells
+  running.child.stdin.end(input);
+  return (await running).stdout;
 }
 
 async function hasHead(projectId) {
@@ -177,24 +191,104 @@ function clearStaleIndexLock(projectId) {
 // Links (symlinks, Windows junctions) inside a project can point anywhere on
 // the computer. Git follows junctions, so without this a checkpoint would copy
 // the outside files into history and a restore would overwrite them.
+//
+// A folder inside the project that is a Git repository of its own (a cloned
+// figures or template folder) is recorded by "git add" as one placeholder
+// entry, without its files; with no commit in it, "git add" fails outright.
+// Those folders are found here too, and their files are recorded one by one
+// (recordNestedFiles).
 const MAX_LINK_SCAN_ENTRIES = 50_000;
-export function findLinkedPaths(root) {
+export function scanProjectFolder(root) {
   const links = [];
+  const nested = [];
   let seen = 0;
   const walk = (relative, depth) => {
     if (depth > 16 || seen > MAX_LINK_SCAN_ENTRIES) return;
     let entries;
     try { entries = fs.readdirSync(path.join(root, relative), { withFileTypes: true }); } catch { return; }
+    if (relative && entries.some((entry) => entry.name === '.git')) {
+      nested.push(relative);
+      return;
+    }
     for (const entry of entries) {
       seen += 1;
-      if (!relative && entry.name === '.git') continue;
+      if (entry.name === '.git') continue;
       const child = relative ? `${relative}/${entry.name}` : entry.name;
       if (entry.isSymbolicLink()) links.push(child);
       else if (entry.isDirectory()) walk(child, depth + 1);
     }
   };
   walk('', 0);
-  return links;
+  return { links, nested };
+}
+
+export function findLinkedPaths(root) {
+  return scanProjectFolder(root).links;
+}
+
+// The files of a folder that is a Git repository of its own: everything but
+// its Git data, links and build files.
+const MAX_NESTED_FILES = 100_000;
+function filesInside(root, folder) {
+  const files = [];
+  const walk = (relative, depth) => {
+    if (depth > 32 || files.length > MAX_NESTED_FILES) return;
+    let entries;
+    try { entries = fs.readdirSync(path.join(root, relative), { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
+      if (entry.name === '.git' || entry.isSymbolicLink()) continue;
+      const child = `${relative}/${entry.name}`;
+      if (entry.isDirectory()) walk(child, depth + 1);
+      else if (entry.isFile() && !isIgnoredBuildArtifact(child)) files.push(child);
+    }
+  };
+  walk(folder, 0);
+  return files;
+}
+
+/**
+ * Record the files of folders that are Git repositories of their own, as
+ * ordinary files: new and changed ones are added, ones no longer on disk are
+ * removed. A placeholder an older TexOwl recorded for such a folder goes.
+ */
+async function recordNestedFiles(projectId, folders) {
+  if (!folders.length) return;
+  const literal = folders.map((folder) => `:(literal)${folder}`);
+  const recorded = (await runGit(projectId, ['ls-files', '-s', '-z', '--', ...literal])).split('\0').filter(Boolean);
+  const paths = new Set();
+  const placeholders = [];
+  for (const line of recorded) {
+    const tab = line.indexOf('\t');
+    const file = line.slice(tab + 1);
+    if (line.startsWith('160000 ')) placeholders.push(file);
+    else paths.add(file);
+  }
+  if (placeholders.length) {
+    await runGitWithInput(projectId, ['update-index', '--force-remove', '-z', '--stdin'], `${placeholders.join('\0')}\0`);
+  }
+  for (const folder of folders) {
+    for (const file of filesInside(projectPath(projectId), folder)) paths.add(file);
+  }
+  if (paths.size) {
+    await runGitWithInput(projectId, ['update-index', '--add', '--remove', '-z', '--stdin'], `${[...paths].join('\0')}\0`);
+  }
+}
+
+// One file Git cannot read or add (a name Windows reserves, a file another
+// program holds) must not stop the history of all the others.
+async function addAllFiles(projectId, excluded) {
+  const pathspec = ['--', '.', ...excluded.map((item) => `:(exclude,literal)${item}`)];
+  try {
+    await runGit(projectId, ['add', '--all', ...pathspec]);
+  } catch (error) {
+    try {
+      await runGit(projectId, ['add', '--all', '--ignore-errors', ...pathspec]);
+    } catch (again) {
+      const detail = String(again.stderr || again.message || '');
+      if (!/unable to index file|adding files failed|does not have a commit checked out|open\(/i.test(detail)) throw again;
+    }
+    console.error('[history] some files could not be recorded:', String(error.stderr || error.message).split('\n')[0]);
+  }
 }
 
 /**
@@ -230,20 +324,29 @@ function linkedPathError(link) {
 async function checkpointInternal(projectId, options = {}) {
   if (!options.skipEnsure) await ensureRepositoryInternal(projectId);
   clearStaleIndexLock(projectId);
-  const links = findLinkedPaths(projectPath(projectId));
+  const { links, nested } = scanProjectFolder(projectPath(projectId));
   if (links.length) {
     // Drop anything an older TexOwl already recorded through a link.
     await runGit(projectId, ['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', ...links.map((link) => `:(literal)${link}`)]);
   }
-  await runGit(projectId, ['add', '--all', '--', '.', ...links.map((link) => `:(exclude,literal)${link}`)]);
-  // A link the scan above did not reach (very large project): take back
-  // whatever Git just recorded through it.
+  await addAllFiles(projectId, [...links, ...nested]);
+  await recordNestedFiles(projectId, nested);
+  // A link or a repository folder the scan above did not reach (very large
+  // project): take back whatever Git just recorded through or for it.
   const isLinked = linkChecker(projectPath(projectId));
-  const staged = (await runGit(projectId, ['diff', '--cached', '--name-only', '-z', '--diff-filter=ACMRT'])).split('\0');
-  const missed = [...new Set(staged.filter(Boolean).map(isLinked).filter(Boolean))];
-  if (missed.length) {
-    await runGit(projectId, ['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', ...missed.map((link) => `:(literal)${link}`)]);
+  const staged = (await runGit(projectId, ['diff', '--cached', '--raw', '--no-renames', '-z', '--diff-filter=ACMRT'])).split('\0');
+  const missed = new Set();
+  const missedNested = [];
+  for (let i = 0; i + 1 < staged.length; i += 2) {
+    const file = staged[i + 1];
+    const link = isLinked(file);
+    if (link) missed.add(link);
+    else if (staged[i].split(' ')[1] === '160000') missedNested.push(file);
   }
+  if (missed.size) {
+    await runGit(projectId, ['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', ...[...missed].map((link) => `:(literal)${link}`)]);
+  }
+  await recordNestedFiles(projectId, missedNested);
   const changed = await stagedChangesExist(projectId);
   if (!changed && !options.allowEmpty) {
     return (await runGit(projectId, ['rev-parse', 'HEAD'], { workTree: false })).trim();
