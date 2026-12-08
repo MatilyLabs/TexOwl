@@ -323,6 +323,9 @@ export function discoverCompileScopes(projectId, mainFile = 'main.tex') {
       return Boolean(structuralTitleFromSource(targetSource));
     });
   const inputTokens = [...new Set(bodyInputParts.map((part) => part.reference))];
+  // A document may mix both kinds of parts: an \include part also leaves out
+  // the \input parts (createScopedSource).
+  for (const scope of scopes) scope.inputTokens = inputTokens;
 
   for (const part of bodyInputParts) {
     const { resolved } = part;
@@ -356,37 +359,51 @@ export function createScopedSource(source, scopeOrIncludeToken, { draft = false 
     ? { kind: 'include', includeToken: scopeOrIncludeToken }
     : scopeOrIncludeToken;
   const prefix = draft ? '\\PassOptionsToPackage{draft}{graphicx}\n' : '';
+  const siblingTokens = new Set(scope?.inputTokens || []);
 
-  if (scope?.kind === 'input') {
-    const selectedToken = scope.inputToken;
-    const siblingTokens = new Set(scope.inputTokens || []);
-    if (!selectedToken || !siblingTokens.has(selectedToken)) {
-      throw new Error('Input-scoped compilation requires a selected body-level input.');
-    }
-
-    const searchable = searchableLatex(source);
+  // Blank out the body-level \input parts other than `keepToken` (same
+  // length, so line numbers in errors stay right).
+  const withoutOtherInputs = (text, keepToken) => {
+    if (siblingTokens.size === 0) return text;
+    const searchable = searchableLatex(text);
     const documentStart = searchable.search(/\\begin\s*\{document\}/);
     const documentEnd = searchable.search(/\\end\s*\{document\}/);
     if (documentStart < 0) throw new Error('Scoped compilation requires \\begin{document}.');
-
-    let generated = source;
-    const omitted = commandMatches(source, 'input')
+    let generated = text;
+    const omitted = commandMatches(text, 'input')
       .filter((match) => match.start > documentStart && (documentEnd < 0 || match.start < documentEnd))
-      .filter((match) => siblingTokens.has(match.reference) && match.reference !== selectedToken)
+      .filter((match) => siblingTokens.has(match.reference) && match.reference !== keepToken)
       .sort((a, b) => b.start - a.start);
     for (const match of omitted) {
-      const blank = source.slice(match.start, match.end).replace(/[^\r\n]/g, ' ');
+      const blank = text.slice(match.start, match.end).replace(/[^\r\n]/g, ' ');
       generated = generated.slice(0, match.start) + blank + generated.slice(match.end);
     }
+    return generated;
+  };
+
+  // \includeonly{...} right after \documentclass: an empty list leaves out
+  // every \include part.
+  const withIncludeOnly = (text, includeToken) => {
+    const documentClass = /\\documentclass(?:\s*\[[^\]]*\])?\s*\{[^{}]+\}/.exec(searchableLatex(text));
+    if (!documentClass) throw new Error('Scoped compilation requires a main document with \\documentclass.');
+    const insertionPoint = documentClass.index + documentClass[0].length;
+    return `${text.slice(0, insertionPoint)}\n\\includeonly{${includeToken}}${text.slice(insertionPoint)}`;
+  };
+
+  if (scope?.kind === 'input') {
+    const selectedToken = scope.inputToken;
+    if (!selectedToken || !siblingTokens.has(selectedToken)) {
+      throw new Error('Input-scoped compilation requires a selected body-level input.');
+    }
+    let generated = withoutOtherInputs(source, selectedToken);
+    // Leave out the \include parts too, when the document has any.
+    if (commandReferences(source, 'include').length > 0) generated = withIncludeOnly(generated, '');
     return `${prefix}${generated}`;
   }
 
   const includeToken = scope?.includeToken;
   if (!includeToken) throw new Error('Include-scoped compilation requires an include target.');
-  const documentClass = /\\documentclass(?:\s*\[[^\]]*\])?\s*\{[^{}]+\}/.exec(searchableLatex(source));
-  if (!documentClass) throw new Error('Scoped compilation requires a main document with \\documentclass.');
-  const insertionPoint = documentClass.index + documentClass[0].length;
-  return `${prefix}${source.slice(0, insertionPoint)}\n\\includeonly{${includeToken}}${source.slice(insertionPoint)}`;
+  return `${prefix}${withIncludeOnly(withoutOtherInputs(source, null), includeToken)}`;
 }
 
 function scopeDirectoryName(scope) {

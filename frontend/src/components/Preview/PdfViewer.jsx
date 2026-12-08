@@ -151,7 +151,9 @@ function PdfPage({ page, scale, dpr = 1, visible, highlight, onDoubleClickAt }) 
           className="absolute pointer-events-none rounded-sm animate-pulse"
           style={{
             left: Math.max(0, (highlight.h ?? highlight.x) * scale - 4),
-            top: Math.max(0, (highlight.v ?? highlight.y) * scale - 2),
+            // SyncTeX's v is the box's baseline (its bottom), so the box
+            // starts one box height above it.
+            top: Math.max(0, ((highlight.v ?? highlight.y) - (highlight.height || 0)) * scale - 3),
             width: Math.max(24, (highlight.width || 60) * scale + 8),
             height: Math.max(10, (highlight.height || 14) * scale + 6),
             background: 'rgb(var(--accent) / 0.28)',

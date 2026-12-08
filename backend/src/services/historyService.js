@@ -197,8 +197,27 @@ export function findLinkedPaths(root) {
   return links;
 }
 
-function pathUsesLink(relativePath, links) {
-  return links.some((link) => relativePath === link || relativePath.startsWith(`${link}/`));
+/**
+ * A checker for single paths, with no size limit: returns the first link on
+ * the way to `relativePath` (a folder on the way, or the file itself), or
+ * null. findLinkedPaths stops early in very large projects, so every path
+ * Git is about to record or write is checked with this as well.
+ */
+function linkChecker(root) {
+  const cache = new Map(); // relative path -> the link it is or passes, or null
+  return (relativePath) => {
+    let prefix = '';
+    for (const part of relativePath.split('/')) {
+      prefix = prefix ? `${prefix}/${part}` : part;
+      if (!cache.has(prefix)) {
+        let linked = null;
+        try { if (fs.lstatSync(path.join(root, prefix)).isSymbolicLink()) linked = prefix; } catch { /* not there */ }
+        cache.set(prefix, linked);
+      }
+      if (cache.get(prefix)) return cache.get(prefix);
+    }
+    return null;
+  };
 }
 
 function linkedPathError(link) {
@@ -217,6 +236,14 @@ async function checkpointInternal(projectId, options = {}) {
     await runGit(projectId, ['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', ...links.map((link) => `:(literal)${link}`)]);
   }
   await runGit(projectId, ['add', '--all', '--', '.', ...links.map((link) => `:(exclude,literal)${link}`)]);
+  // A link the scan above did not reach (very large project): take back
+  // whatever Git just recorded through it.
+  const isLinked = linkChecker(projectPath(projectId));
+  const staged = (await runGit(projectId, ['diff', '--cached', '--name-only', '-z', '--diff-filter=ACMRT'])).split('\0');
+  const missed = [...new Set(staged.filter(Boolean).map(isLinked).filter(Boolean))];
+  if (missed.length) {
+    await runGit(projectId, ['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', ...missed.map((link) => `:(literal)${link}`)]);
+  }
   const changed = await stagedChangesExist(projectId);
   if (!changed && !options.allowEmpty) {
     return (await runGit(projectId, ['rev-parse', 'HEAD'], { workTree: false })).trim();
@@ -446,7 +473,7 @@ export function restoreProjectRevision(projectId, revision, relativePath = null)
         error.status = 400;
         throw error;
       }
-      const link = findLinkedPaths(projectPath(projectId)).find((candidate) => pathUsesLink(validation.path, [candidate]));
+      const link = linkChecker(projectPath(projectId))(validation.path);
       if (link) throw linkedPathError(link);
       try {
         await runGit(projectId, ['checkout', hash, '--', validation.path]);
@@ -456,11 +483,12 @@ export function restoreProjectRevision(projectId, revision, relativePath = null)
         throw error;
       }
     } else {
-      const links = findLinkedPaths(projectPath(projectId));
-      if (links.length) {
-        const tracked = (await runGit(projectId, ['ls-tree', '-r', '--name-only', '-z', hash], { workTree: false })).split('\0');
-        const blocked = tracked.find((file) => file && pathUsesLink(file, links));
-        if (blocked) throw linkedPathError(links.find((link) => pathUsesLink(blocked, [link])));
+      // Every file the restore would write, checked on disk (no size limit).
+      const isLinked = linkChecker(projectPath(projectId));
+      const tracked = (await runGit(projectId, ['ls-tree', '-r', '--name-only', '-z', hash], { workTree: false })).split('\0');
+      for (const file of tracked) {
+        const link = file && isLinked(file);
+        if (link) throw linkedPathError(link);
       }
       await runGit(projectId, ['read-tree', '--reset', '-u', hash]);
     }

@@ -258,6 +258,26 @@ test('a deleted \\input file or .bib is reported, not hidden by the last build',
   assert.ok(noInput.body.data.parsedLog.some((entry) => /chapters\/two\.tex' not found/.test(entry.message)), noInput.text);
 });
 
+test('compiling a project with no main document picks one, or says what is missing', async () => {
+  const project = await newProject('No main');
+  const deleted = await call(`/projects/${project.id}/files/main.tex`, { method: 'DELETE' });
+  assert.ok([200, 204].includes(deleted.status), deleted.text);
+  assert.equal((await call(`/projects/${project.id}`)).body.data.main_file, null);
+
+  const nothing = await call('/compile', { method: 'POST', body: { projectId: project.id } });
+  assert.equal(nothing.status, 400);
+  assert.match(nothing.body.message, /no main document/i);
+
+  await call(`/projects/${project.id}/files`, { method: 'POST', body: { path: 'paper.tex' } });
+  await call(`/projects/${project.id}/files/paper.tex`, {
+    method: 'PUT', body: { content: '\\documentclass{article}\n\\begin{document}\nPaper.\n\\end{document}\n' },
+  });
+  const compiled = await call('/compile', { method: 'POST', body: { projectId: project.id } });
+  assert.equal(compiled.body.data.success, true, compiled.text);
+  assert.equal(compiled.body.data.file, 'paper.tex');
+  assert.equal((await call(`/projects/${project.id}`)).body.data.main_file, 'paper.tex');
+});
+
 test('a Git lock left by a killed checkpoint does not block compiling or file changes', async () => {
   const project = await newProject('Stale lock');
   const lock = path.join(DATA, 'repositories', `${project.id}.git`, 'index.lock');

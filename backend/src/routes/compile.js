@@ -8,6 +8,8 @@ import { tryProjectCheckpoint } from '../services/historyService.js';
 import { findMissingFiles } from '../services/texPackages.js';
 import { ensureTexOnPath } from '../services/texToolchain.js';
 import { scheduleProjectSync } from '../services/syncService.js';
+import { chooseMainFile } from '../services/projectImport.js';
+import { projectPath } from '../config/paths.js';
 
 const router = express.Router();
 
@@ -20,7 +22,19 @@ const router = express.Router();
  */
 router.post('/', compileLimiter, validateProject, async (req, res, next) => {
   const project = req.project;
-  const file = req.body.file || project.main_file || 'main.tex';
+  let file = req.body.file || project.main_file;
+  if (!file) {
+    // No main document (it was deleted): pick the project's best .tex file,
+    // as deleting the main file does, instead of a made-up main.tex.
+    file = chooseMainFile(projectPath(project.id));
+    if (!file) {
+      return res.status(400).json({
+        error: true,
+        message: 'This project has no main document. Add a .tex file, or choose one in Project settings.',
+      });
+    }
+    db.prepare("UPDATE projects SET main_file = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(file, project.id);
+  }
   const draft = req.body.draft === true;
   const clean = req.body.clean === true;
   const scope = typeof req.body.scope === 'string' ? req.body.scope : null;

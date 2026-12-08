@@ -128,6 +128,25 @@ test('input-scoped source keeps preamble/shared inputs and masks structural sibl
   assert.equal(generated.split('\n').length, source.split('\n').length);
 });
 
+test('a part leaves out the other kind of part too (\\include and \\input mixed)', () => {
+  const source = String.raw`\documentclass{report}
+\begin{document}
+\include{chap/one}
+\include{chap/two}
+\input{sec/three}
+\end{document}
+`;
+  const inputTokens = ['sec/three'];
+  const inputOnly = compiler.createScopedSource(source, { kind: 'input', inputToken: 'sec/three', inputTokens });
+  assert.ok(inputOnly.includes('\\includeonly{}'), 'the \\include parts are left out');
+  assert.ok(inputOnly.includes('\\input{sec/three}'));
+
+  const includeOnly = compiler.createScopedSource(source, { kind: 'include', includeToken: 'chap/one', inputTokens });
+  assert.ok(includeOnly.includes('\\includeonly{chap/one}'));
+  assert.ok(!includeOnly.includes('\\input{sec/three}'), 'the \\input part is left out');
+  assert.equal(includeOnly.split('\n').length, source.split('\n').length + 1);
+});
+
 test('each scope and graphics mode has independent output state', () => {
   const full = compiler.getCompileOutputDir(projectId);
   const fullDraft = compiler.getCompileOutputDir(projectId, { draft: true });

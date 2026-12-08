@@ -39,12 +39,18 @@ function getFileType(filePath) {
 
 // Edits not yet on disk, kept in the browser per project:
 // { [path]: { content, baseVersion } }. See persistFailedSaves.
+// Several windows of one project share the entry, so each window only ever
+// adds or removes the paths it kept itself (`owned`), never the others'.
 const unsavedKey = (projectId) => `texowl-unsaved:${projectId}`;
+const isFilePath = (path) => typeof path === 'string' && path !== '' && path !== 'null' && path !== 'undefined';
 
 function readUnsaved(projectId) {
   try {
     const value = JSON.parse(localStorage.getItem(unsavedKey(projectId)) || '{}');
-    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+    return Object.fromEntries(Object.entries(value).filter(
+      ([path, entry]) => isFilePath(path) && typeof entry?.content === 'string',
+    ));
   } catch {
     return {};
   }
@@ -57,11 +63,26 @@ function writeUnsaved(projectId, entries) {
   } catch { /* storage full or blocked: the in-memory retry still runs */ }
 }
 
-/** Keep these edits (Map path -> { content, baseVersion }) in the browser. */
-function keepUnsaved(projectId, unsaved) {
-  writeUnsaved(projectId, Object.fromEntries([...unsaved].map(
-    ([path, entry]) => [path, { content: entry.content, baseVersion: entry.baseVersion ?? null }],
-  )));
+/**
+ * Make the kept edits of this window match `unsaved` (Map path ->
+ * { content, baseVersion }): paths it kept before and no longer has are
+ * removed; other windows' paths are left alone.
+ */
+function keepUnsaved(projectId, unsaved, owned) {
+  const entries = readUnsaved(projectId);
+  for (const path of owned) if (!unsaved.has(path)) delete entries[path];
+  owned.clear();
+  for (const [path, entry] of unsaved) {
+    if (!isFilePath(path)) continue;
+    entries[path] = { content: entry.content, baseVersion: entry.baseVersion ?? null };
+    owned.add(path);
+  }
+  writeUnsaved(projectId, entries);
+}
+
+/** The project is gone: nothing kept for it can be saved anywhere. */
+function dropAllUnsaved(projectId) {
+  writeUnsaved(projectId, {});
 }
 
 /** The disk has this text now: stop keeping it. */
@@ -132,6 +153,12 @@ export default function EditorView() {
     activeFileRef.current = activeFile;
   }, [activeFile]);
 
+  // Keep the open file's tab in view when there are more tabs than fit.
+  const tabStripRef = useRef(null);
+  useEffect(() => {
+    tabStripRef.current?.querySelector('[data-active-tab]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [activeFile, openTabs.length]);
+
   // The file whose text `content` holds right now. It is null while a file
   // is loading (when `content` still holds the previous file) and after a
   // failed load, so that text is never saved under another file's name.
@@ -151,8 +178,10 @@ export default function EditorView() {
         const wanted = typeof location.state?.file === 'string' ? location.state.file : null;
         setActiveFile(wanted || main);
         setOpenTabs([...new Set([main, wanted].filter(Boolean))]);
+        restoreKeptEdits(); // only once the project is known to exist
       })
       .catch((error) => {
+        if (error.response?.status === 404) dropAllUnsaved(id);
         setProjectLoadError(error.response?.status === 404
           ? 'This project does not exist. It may have been deleted, or the link is out of date.'
           : (error.response?.data?.message || 'TexOwl could not open this project. Check that TexOwl is running, then try again.'));
@@ -301,10 +330,32 @@ export default function EditorView() {
 
   // Edits not on disk are also kept in the browser, so a reload (or a
   // backend that is down while the window closes) does not lose them.
+  const ownedUnsavedRef = useRef(new Set()); // paths this window keeps (see keepUnsaved)
   const persistFailedSaves = () => {
-    writeUnsaved(id, Object.fromEntries([...failedSavesRef.current].map(
-      ([path, entry]) => [path, { content: entry.content, baseVersion: entry.baseVersion ?? null }],
-    )));
+    keepUnsaved(id, failedSavesRef.current, ownedUnsavedRef.current);
+  };
+
+  // The project was deleted (elsewhere) while open: its edits have nowhere
+  // to go. Stop retrying, forget them, and say what happened.
+  const projectGone = () => {
+    for (const entry of inFlightRef.current.values()) clearTimeout(entry.timer);
+    inFlightRef.current = new Map();
+    failedSavesRef.current = new Map();
+    discardPendingSave();
+    clearTimeout(retryRef.current.timer);
+    retryRef.current.timer = null;
+    ownedUnsavedRef.current.clear();
+    dropAllUnsaved(id);
+    setSaveProblem(null);
+    setProject(null);
+    setProjectLoadError('This project was deleted, so the editor closed it. It may have been deleted in another window.');
+  };
+
+  // A save answered "not found": find out whether the whole project is gone.
+  const checkProjectStillExists = () => {
+    api.get(`/projects/${id}`).catch((error) => {
+      if (error.response?.status === 404) projectGone();
+    });
   };
 
   // Text of `path` that is newer than the disk: a save still on its way or
@@ -401,6 +452,13 @@ export default function EditorView() {
   // back through onmessage). `baseVersion` overrides the open file's version
   // (a retried edit keeps the version it was made on).
   const sendSave = (path, content, { http = false, baseVersion } = {}) => {
+    if (!isFilePath(path)) return Promise.resolve(); // no file open: nothing to save
+    // Refused as too large before: try again only once the text is shorter.
+    const refusedLength = tooLargeRef.current.get(path);
+    if (refusedLength != null) {
+      if (content.length >= refusedLength) return Promise.resolve();
+      tooLargeRef.current.delete(path);
+    }
     const seq = ++saveSeqRef.current;
     const base = baseVersion !== undefined ? (baseVersion ?? undefined) : currentBaseVersion(path);
     lastSentRef.current = { path, content };
@@ -423,10 +481,32 @@ export default function EditorView() {
     return putFile(path, content, { baseVersion: base }).then(
       () => saveLanded(seq, path),
       (err) => {
-        if (err.response?.status === 409 && err.response.data?.conflict) saveRefused(seq, path);
-        else saveFailed(seq, path, content, err.response?.data?.message || 'TexOwl could not reach its local server.');
+        const status = err.response?.status;
+        if (status === 409 && err.response.data?.conflict) saveRefused(seq, path);
+        else if (status === 413) saveTooLarge(seq, path, err.response?.data?.message);
+        else {
+          saveFailed(seq, path, content, err.response?.data?.message || 'TexOwl could not reach its local server.');
+          if (status === 404) checkProjectStillExists();
+        }
       },
     );
+  };
+
+  // The server never accepts this text (over the size limit): retrying cannot
+  // help, so say so once instead of showing "Not saved" forever.
+  const tooLargeRef = useRef(new Map()); // path -> length of the refused text
+  const saveTooLarge = (seq, path, message) => {
+    const entry = inFlightRef.current.get(seq);
+    const alreadyTold = tooLargeRef.current.has(path);
+    tooLargeRef.current.set(path, entry?.content?.length ?? 0);
+    saveRefused(seq, path);
+    if (alreadyTold) return;
+    dialog.alert({
+      title: `${path.split('/').pop()} is too large to save`,
+      message: `${message || 'This file is larger than TexOwl can save.'} Changes to this file are not saved. `
+        + 'Make it smaller (for example, split it into files joined with \\input), or edit it in another program.',
+      tone: 'danger',
+    });
   };
 
   function retryFailedSaves() {
@@ -486,20 +566,21 @@ export default function EditorView() {
   };
 
   // Edits kept in the browser by an earlier window of this project (reload,
-  // crash, backend down while closing): send them again. A copy that did
-  // reach the disk is simply written once more, unchanged.
-  useEffect(() => {
+  // crash, backend down while closing): send them again once the project is
+  // known to exist. A copy that did reach the disk is written once more,
+  // unchanged. This window then keeps them (another window may also send
+  // them; the same text twice is harmless).
+  function restoreKeptEdits() {
     const kept = readUnsaved(id);
     const paths = Object.keys(kept);
     if (paths.length === 0) return;
     for (const path of paths) {
-      const entry = kept[path];
-      if (typeof entry?.content !== 'string' || failedSavesRef.current.has(path)) continue;
-      failedSavesRef.current.set(path, { content: entry.content, seq: 0, baseVersion: entry.baseVersion ?? null });
+      if (failedSavesRef.current.has(path)) continue;
+      failedSavesRef.current.set(path, { content: kept[path].content, seq: 0, baseVersion: kept[path].baseVersion ?? null });
+      ownedUnsavedRef.current.add(path);
     }
     retryFailedSaves();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id]);
+  }
 
   useEffect(() => {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -651,10 +732,20 @@ export default function EditorView() {
     clearTimeout(retryRef.current.timer);
     retryRef.current.timer = null;
     const unsaved = new Map([...failedSavesRef.current].map(([path, entry]) => [path, entry]));
+    // Saves still unanswered: their replies will never reach this project's
+    // view again, so they are written once more like the failed ones.
+    const inFlight = [...inFlightRef.current.entries()].sort(([a], [b]) => a - b);
+    for (const [seq, entry] of inFlight) {
+      clearTimeout(entry.timer);
+      if (!(unsaved.get(entry.path)?.seq > seq)) unsaved.set(entry.path, { ...entry, seq });
+    }
+    inFlightRef.current = new Map();
     failedSavesRef.current = new Map();
     if (pending) unsaved.set(pending.path, { content: pending.content, baseVersion: currentBaseVersion(pending.path) });
     // Kept in the browser until the disk has them (see readUnsaved above).
-    keepUnsaved(id, unsaved);
+    keepUnsaved(id, unsaved, ownedUnsavedRef.current);
+    ownedUnsavedRef.current = new Set(); // the next project starts with none
+    setSaveProblem(null); // a problem of this project is not the next one's
     for (const [path, entry] of unsaved) {
       api.put(projectFileUrl(id, path), saveBody(path, entry.content, { baseVersion: entry.baseVersion ?? undefined }))
         .then(() => forgetUnsaved(id, path, entry.content), () => {});
@@ -683,7 +774,7 @@ export default function EditorView() {
       discardPendingSave();
       const unsaved = new Map([...failedSavesRef.current].map(([path, entry]) => [path, entry]));
       if (pending) unsaved.set(pending.path, { content: pending.content, baseVersion: currentBaseVersion(pending.path) });
-      keepUnsaved(id, unsaved);
+      keepUnsaved(id, unsaved, ownedUnsavedRef.current);
       for (const [path, entry] of unsaved) {
         const text = entry.content;
         const body = JSON.stringify(saveBody(path, text, { baseVersion: entry.baseVersion ?? undefined }));
@@ -759,7 +850,7 @@ export default function EditorView() {
     const targetPath = activeFileRef.current;
     // Text that does not belong to the open file (still loading, or the
     // load-error placeholder) is never saved.
-    if (contentPathRef.current !== targetPath) return;
+    if (!targetPath || contentPathRef.current !== targetPath) return;
 
     if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
     pendingSaveRef.current = { path: targetPath, content: newContent };
@@ -779,7 +870,7 @@ export default function EditorView() {
     // image/PDF open, `content` still holds the previous text file).
     // Right after switching files `content` can still hold the previous
     // file, so save only when it belongs to the active one.
-    const isTextActive = getFileType(activeFile) === 'text';
+    const isTextActive = Boolean(activeFile) && getFileType(activeFile) === 'text';
     if (isTextActive && contentPathRef.current === activeFile && !conflictOpenRef.current) {
       discardPendingSave(); // this save carries the same text
       await sendSave(activeFile, content, { http: true }); // a failure is kept and retried
@@ -807,6 +898,8 @@ export default function EditorView() {
       }
       setMissingFiles(success ? [] : (missing || []));
       setCompileCount((n) => n + 1);
+      // A project without a main document gets one chosen by the compile.
+      if (file && !opts.scope) setProject((p) => (p && !p.main_file ? { ...p, main_file: file } : p));
 
       if (hasPdf) {
         setCompiledFile(file);
@@ -860,6 +953,8 @@ export default function EditorView() {
     const openProjectSettings = () => setShowProjectSettings(true);
     const compileFromMenu = (event) => headerCompileRef.current?.(event.detail || {});
     const compileShortcut = (event) => {
+      // In a dialog (rename, new file...) Ctrl+Enter belongs to the dialog.
+      if (event.target?.closest?.('[role=dialog]')) return;
       if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
         event.preventDefault();
         headerCompileRef.current?.();
@@ -915,7 +1010,7 @@ export default function EditorView() {
   }, []);
 
   const handleSave = async () => {
-    if (getFileType(activeFile) !== 'text') return;
+    if (!activeFile || getFileType(activeFile) !== 'text') return; // no file open: nothing to save
     if (contentPathRef.current !== activeFile) return; // still loading: nothing of this file to save
     if (conflictOpenRef.current) return;
     discardPendingSave();
@@ -1134,10 +1229,11 @@ export default function EditorView() {
 
         {/* Open-file tabs (Overleaf-style) */}
         {workspaceMode !== 'pdf' && openTabs.length > 0 && (
-          <div className="flex items-stretch bg-panel border-b border-line overflow-x-auto flex-shrink-0 h-8">
+          <div ref={tabStripRef} className="flex items-stretch bg-panel border-b border-line overflow-x-auto flex-shrink-0 h-8">
             {openTabs.map((tab) => (
               <div
                 key={tab}
+                data-active-tab={tab === activeFile ? 'true' : undefined}
                 onClick={() => setActiveFile(tab)}
                 title={tab}
                 className={`group flex items-center gap-1.5 px-3 text-xs font-medium cursor-pointer border-r border-line whitespace-nowrap transition-colors ${
