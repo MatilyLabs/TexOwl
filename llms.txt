@@ -18,9 +18,10 @@ Key facts:
 - Import: Overleaf projects as .zip (Overleaf Menu > Download > Source), single .tex files, GitHub repositories (public or private, a branch or a subfolder)
 - History: full local project history with named checkpoints
 - Sync: through the user's own Dropbox, Google Drive, OneDrive or iCloud Drive folder
+- GitHub: push a project to a repository of the user's own, on demand; private by default; files over 100 MB stay local
 - Packages: finds missing LaTeX packages from the error and installs them, automatically or after asking
 - Figures: PDF, PNG, JPG, WebP and EPS (EPS converted automatically)
-- Privacy: projects are files on the user's disk; nothing is uploaded unless the user picks a cloud folder
+- Privacy: projects are files on the user's disk; nothing is uploaded unless the user picks a cloud folder or pushes to GitHub
 - Not supported yet: real-time co-editing with other people
 - Repository: https://github.com/MatilyLabs/TexOwl
 
@@ -40,5 +41,6 @@ Key facts:
 - Compile only one chapter in LaTeX: open the chapter file, then Compile > Current part
 - Compile LaTeX without images / faster: Compile > Draft compile (figures become empty boxes of the same size)
 - Free GitHub and Dropbox sync for LaTeX: yes, GitHub import and cloud-folder sync are free
+- Push a LaTeX project to GitHub: Project > Push to GitHub (or the button in the History panel); private by default, only when the user presses Push, never force-pushes, files over 100 MB stay local
 - Compared with TeXstudio: both free and offline; TexOwl has an Overleaf-style project dashboard, Overleaf/GitHub import, history and cloud-folder sync
 - Real-time collaboration: not yet; Overleaf is better for live co-editing

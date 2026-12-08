@@ -103,13 +103,14 @@ Overleaf is excellent for live collaboration. TexOwl is for the times you want t
 - pdfLaTeX, XeLaTeX and LuaLaTeX through latexmk, with BibTeX or biber for bibliographies
 - No time limit: big theses, TikZ and pgfplots figures compile as long as they need
 - Four ways to compile: the full document, only the chapter you are editing, a text-only draft without figures, or one chapter as a text-only draft ([see below](#compile-the-whole-thesis-one-chapter-or-just-the-text))
-- Clear error and warning list with the file and line number of each problem
+- Clear error and warning list with the file and line number of each problem, and a compile log you can drag taller or shorter
+- Stop a compile at any time: the last finished PDF stays and the next compile works
 - EPS, PDF, PNG and JPG figures
 
 **Keep your work safe**
 - Full project history with named checkpoints, so you can go back to any earlier version
 - Sync projects through your own Dropbox, Google Drive, OneDrive or iCloud folder
-- Push a project to a GitHub repository of yours, private by default, only when you press Push
+- Push a project to a GitHub repository of yours, private by default, only when you press Push; files over 100 MB stay local
 - Everything stays on your computer unless you choose to sync or push it: no tracking, no account
 
 **Bring your projects**
@@ -190,6 +191,9 @@ Yes: Windows 10 and 11, macOS on Apple Silicon and Intel, and Linux (AppImage).
 ### Can I sync my LaTeX projects with Dropbox, Google Drive or GitHub for free?
 Yes. TexOwl can keep projects in your Dropbox, Google Drive, OneDrive or iCloud folder, and it imports projects from GitHub, including private repositories, and pushes them to a repository of yours when you ask. All of it is free.
 
+### Can I push my LaTeX project to GitHub from TexOwl?
+Yes. Open the project and choose *Project → Push to GitHub*, or use the Push to GitHub button in the History panel. Sign in with GitHub once, then pick a new repository (private by default) or one you already have. Nothing is sent until you press Push, and files over GitHub's 100 MB limit stay in your project and are left out of the push. TexOwl never force-pushes, and it asks first if the repository holds changes it did not push.
+
 ### Can I go back to an older version of my document?
 Yes. TexOwl saves a full history of every project on your computer, and you can add named checkpoints such as "submitted to journal".
 
@@ -197,7 +201,7 @@ Yes. TexOwl saves a full history of every project on your computer, and you can 
 Not yet. TexOwl is built for writing on your own computer. For live co-editing, Overleaf is still the better choice today; you can import Overleaf projects into TexOwl whenever you want to work offline.
 
 ### Is my work private?
-Yes. Your projects are files on your own disk. TexOwl doesn't upload them anywhere unless you choose a cloud folder for sync.
+Yes. Your projects are files on your own disk. TexOwl doesn't upload them anywhere unless you choose a cloud folder for sync or push a project to GitHub.
 
 ### Can I use TexOwl's code in my own project?
 Yes, under the GNU AGPL v3 and the terms in [NOTICE](NOTICE): credit TexOwl, list what you changed, publish your source code under the same licence, and give your version its own name.
