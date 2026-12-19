@@ -390,7 +390,11 @@ const LatexEditor = forwardRef(({
         setContextMenu({ x: event.clientX, y: event.clientY, hasSelection: Boolean(selection && !selection.empty) });
       }}
     >
-      <div ref={editorRef} className="h-full w-full" />
+      {/* min-h-full, not h-full: this box must grow with the document. Held
+          at the panel's height it overflows, CodeMirror takes it for the
+          scroll container, and scrollIntoView (SyncTeX jumps, search) moves
+          nothing, so the target line stays off-screen. */}
+      <div ref={editorRef} className="min-h-full w-full" />
       {contextMenu && (
         <ContextMenu items={contextItems} pos={contextMenu} onClose={() => setContextMenu(null)} />
       )}
