@@ -94,10 +94,13 @@ Overleaf is excellent for live collaboration. TexOwl is for the times you want t
 
 **Write**
 - Split view with the LaTeX source and a live PDF preview, like Overleaf
-- Syntax highlighting, autocomplete for commands, environments, labels and citations, and snippets
-- Click in the PDF to jump to the matching line, and jump from the source to the PDF (SyncTeX)
+- Syntax highlighting, and suggestions as you type for about 1,270 commands, 180 environments, 234 packages and document classes, plus your own labels, citations and commands; commands come with their arguments ready to fill in
+- Double-click a word in the PDF to land on that word in the source, and jump from the source to the PDF (SyncTeX)
+- Right-click menu in the PDF: copy, go to code, zoom, download
+- Status bar with save and compile state, cursor position and word count
 - Document outline for long papers and theses
 - Light and dark themes
+- Opens `.tex`, `.bib`, `.sty` and `.cls` files from your file manager, with its own file icons
 
 **Compile**
 - pdfLaTeX, XeLaTeX and LuaLaTeX through latexmk, with BibTeX or biber for bibliographies
@@ -115,7 +118,7 @@ Overleaf is excellent for live collaboration. TexOwl is for the times you want t
 - Everything stays on your computer unless you choose to sync or push it: no tracking, no account
 
 **Bring your projects**
-- Import an Overleaf project: download it as a .zip from Overleaf and drop it into TexOwl
+- Import an Overleaf project: download it as a .zip from Overleaf and drop it into TexOwl, large figures included
 - Import from GitHub: a whole repository, one branch, or one folder, including private repositories
 - Templates for articles, reports, theses, Beamer slides and letters
 
