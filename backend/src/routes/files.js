@@ -18,7 +18,7 @@ import {
   isIgnoredBuildArtifact,
   attachmentHeader,
   uploadedFileName,
-  validateFileBuffer,
+  validateFileOnDisk,
   validateRelativePath,
   validateSavePath,
   textContentProblem,
@@ -538,14 +538,9 @@ router.post('/upload', (req, res) => {
         continue;
       }
 
-      let buffer;
-      try {
-        buffer = fs.readFileSync(file.path);
-      } catch {
-        rejected.push({ name: file.originalname, reason: 'quarantine read failed' });
-        continue;
-      }
-      const contentError = validateFileBuffer(buffer, validation.extension);
+      // Checked on disk (first bytes only for figures), so a large file is
+      // never held in memory.
+      const contentError = validateFileOnDisk(file.path, validation.extension);
       if (contentError) {
         rejected.push({ name: file.originalname, reason: contentError });
         continue;

@@ -8,11 +8,24 @@ const envLimit = (name, fallback) => {
   return Number.isFinite(value) && value > 0 ? value : fallback;
 };
 
+// TexOwl on a desktop works on the user's own disk, so there is no practical
+// limit on the size of one figure or data file: a project (and an unpacked
+// archive) is capped as a whole instead, which still stops a damaged or
+// malicious archive from filling the disk. A hosted version sets lower values
+// through the TEXOWL_MAX_* variables below.
+const GB = 1024 * 1024 * 1024;
+const MAX_PROJECT_BYTES = envLimit('TEXOWL_MAX_PROJECT_BYTES', 4 * GB);
+
 export const FILE_LIMITS = Object.freeze({
   maxTextBytes: envLimit('TEXOWL_MAX_TEXT_BYTES', 2 * 1024 * 1024),
-  maxBinaryBytes: envLimit('TEXOWL_MAX_BINARY_BYTES', 10 * 1024 * 1024),
+  // One binary file (figure, PDF, font). By default only the project total limits it.
+  maxBinaryBytes: envLimit('TEXOWL_MAX_BINARY_BYTES', MAX_PROJECT_BYTES),
   maxUploadFiles: envLimit('TEXOWL_MAX_UPLOAD_FILES', 20),
-  maxProjectBytes: envLimit('TEXOWL_MAX_PROJECT_BYTES', 250 * 1024 * 1024),
+  // All files of one project; also the most an archive may unpack to.
+  maxProjectBytes: MAX_PROJECT_BYTES,
+  // The .zip file itself (compressed). 4 GB is the most the classic zip format can hold.
+  maxArchiveBytes: envLimit('TEXOWL_MAX_ARCHIVE_BYTES', 4 * GB),
+  maxArchiveEntries: envLimit('TEXOWL_MAX_ARCHIVE_ENTRIES', 20000),
   maxProjectFiles: envLimit('TEXOWL_MAX_PROJECT_FILES', 2000),
   maxPathDepth: envLimit('TEXOWL_MAX_PATH_DEPTH', 15),
   maxPathLength: envLimit('TEXOWL_MAX_PATH_LENGTH', 512),
@@ -159,6 +172,65 @@ export function validateTextContent(content) {
   return null;
 }
 
+/** "10 MB", "4 GB": a limit in words. */
+export function formatLimit(bytes) {
+  if (bytes >= GB) return `${Math.floor(bytes / GB * 10) / 10} GB`;
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.floor(bytes / 1024))} KB`;
+  return `${Math.max(1, Math.floor(bytes / 1024 / 1024))} MB`;
+}
+
+/**
+ * A binary file checked by its size and its first bytes only, so a large file
+ * never has to be held in memory. `head` holds at least the first 16 bytes
+ * (fewer if the file is shorter).
+ */
+export function validateBinaryHead(head, extension, size) {
+  const ext = extension.toLowerCase();
+  if (size > FILE_LIMITS.maxBinaryBytes) {
+    return `Binary files may be at most ${formatLimit(FILE_LIMITS.maxBinaryBytes)}.`;
+  }
+  const buffer = head;
+  const matches =
+    (ext === '.pdf' && buffer.subarray(0, 5).toString('ascii') === '%PDF-') ||
+    (ext === '.png' && buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) ||
+    ((ext === '.jpg' || ext === '.jpeg') && buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) ||
+    (ext === '.webp' && buffer.subarray(0, 4).toString('ascii') === 'RIFF' && buffer.subarray(8, 12).toString('ascii') === 'WEBP') ||
+    // Plain EPS, or a "DOS EPS binary" with a TIFF/WMF preview (C5 D0 D3 C6)
+    (ext === '.eps' && (buffer.subarray(0, 10).toString('ascii') === '%!PS-Adobe'
+      || buffer.subarray(0, 4).equals(Buffer.from([0xc5, 0xd0, 0xd3, 0xc6])))) ||
+    // OpenType with CFF outlines ("OTTO"), or TrueType outlines (0x00010000 or
+    // Apple's "true"); either extension may hold either kind.
+    ((ext === '.otf' || ext === '.ttf') && (
+      buffer.subarray(0, 4).toString('latin1') === 'OTTO'
+      || buffer.subarray(0, 4).equals(Buffer.from([0x00, 0x01, 0x00, 0x00]))
+      || buffer.subarray(0, 4).toString('latin1') === 'true'));
+
+  return matches ? null : `The file contents do not match the ${ext} extension.`;
+}
+
+/**
+ * A file on disk, checked like validateFileBuffer. Binary files are read for
+ * their first bytes only; text files (at most a few MB) are read whole.
+ */
+export function validateFileOnDisk(filePath, extension) {
+  let size;
+  try { size = fs.statSync(filePath).size; } catch { return 'The file could not be read.'; }
+  const ext = extension.toLowerCase();
+  if (TEXT_EXTENSIONS.has(ext) && size > FILE_LIMITS.maxTextBytes) {
+    return `Text files may be at most ${formatLimit(FILE_LIMITS.maxTextBytes)}.`;
+  }
+  try {
+    if (TEXT_EXTENSIONS.has(ext)) return validateFileBuffer(fs.readFileSync(filePath), ext);
+    const head = Buffer.alloc(16);
+    const fd = fs.openSync(filePath, 'r');
+    let length;
+    try { length = fs.readSync(fd, head, 0, 16, 0); } finally { fs.closeSync(fd); }
+    return validateBinaryHead(head.subarray(0, length), ext, size);
+  } catch {
+    return 'The file could not be read.';
+  }
+}
+
 export function validateFileBuffer(buffer, extension) {
   if (!Buffer.isBuffer(buffer)) return 'Invalid upload data.';
   const ext = extension.toLowerCase();
@@ -176,26 +248,7 @@ export function validateFileBuffer(buffer, extension) {
     return null;
   }
 
-  if (buffer.length > FILE_LIMITS.maxBinaryBytes) {
-    return `Binary files may be at most ${Math.floor(FILE_LIMITS.maxBinaryBytes / 1024 / 1024)} MB.`;
-  }
-
-  const matches =
-    (ext === '.pdf' && buffer.subarray(0, 5).toString('ascii') === '%PDF-') ||
-    (ext === '.png' && buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) ||
-    ((ext === '.jpg' || ext === '.jpeg') && buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) ||
-    (ext === '.webp' && buffer.subarray(0, 4).toString('ascii') === 'RIFF' && buffer.subarray(8, 12).toString('ascii') === 'WEBP') ||
-    // Plain EPS, or a "DOS EPS binary" with a TIFF/WMF preview (C5 D0 D3 C6)
-    (ext === '.eps' && (buffer.subarray(0, 10).toString('ascii') === '%!PS-Adobe'
-      || buffer.subarray(0, 4).equals(Buffer.from([0xc5, 0xd0, 0xd3, 0xc6])))) ||
-    // OpenType with CFF outlines ("OTTO"), or TrueType outlines (0x00010000 or
-    // Apple's "true"); either extension may hold either kind.
-    ((ext === '.otf' || ext === '.ttf') && (
-      buffer.subarray(0, 4).toString('latin1') === 'OTTO'
-      || buffer.subarray(0, 4).equals(Buffer.from([0x00, 0x01, 0x00, 0x00]))
-      || buffer.subarray(0, 4).toString('latin1') === 'true'));
-
-  return matches ? null : `The file contents do not match the ${ext} extension.`;
+  return validateBinaryHead(buffer.subarray(0, 16), ext, buffer.length);
 }
 
 export function extensionsMatch(source, target) {
@@ -242,7 +295,7 @@ export function checkProjectCapacity(projectId, { additionalFiles = 0, additiona
     return `Project file limit reached (${FILE_LIMITS.maxProjectFiles} files).`;
   }
   if (usage.bytes - replacedBytes + additionalBytes > FILE_LIMITS.maxProjectBytes) {
-    return `Project storage limit reached (${Math.floor(FILE_LIMITS.maxProjectBytes / 1024 / 1024)} MB).`;
+    return `Project storage limit reached (${formatLimit(FILE_LIMITS.maxProjectBytes)}).`;
   }
   return null;
 }

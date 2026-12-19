@@ -8,6 +8,7 @@ import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { ZoomIn, ZoomOut, MoveHorizontal, Download } from 'lucide-react';
 
 import { destinationHeight, linkAreas } from './pdfLinks.js';
+import { findInTextRuns, wordAt } from '../Editor/syncTextMatch.js';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -59,6 +60,156 @@ function turnedPage(page) {
   if (!rotation) return null;
   const [x0, y0, x1, y1] = page.view;
   return { rotation, pw: x1 - x0, ph: y1 - y0 };
+}
+
+// ---- the words under a double-click (for the jump to the source) ----
+
+// The text node and character offset in `layer` at the point: the word the
+// double-click selected, else the caret position there, else (under a link
+// area) the share of the width of the text span below.
+function caretInLayer(layer, clientX, clientY) {
+  const isText = (node) => node?.nodeType === Node.TEXT_NODE && layer.contains(node);
+  const selection = window.getSelection?.();
+  if (selection?.rangeCount) {
+    const range = selection.getRangeAt(0);
+    const box = range.getBoundingClientRect();
+    const atPoint = clientX >= box.left - 4 && clientX <= box.right + 4
+      && clientY >= box.top - 4 && clientY <= box.bottom + 4;
+    if (atPoint && isText(range.startContainer)) {
+      const offset = range.startContainer === range.endContainer
+        ? Math.floor((range.startOffset + range.endOffset) / 2)
+        : range.startOffset;
+      return { node: range.startContainer, offset };
+    }
+  }
+  if (document.caretRangeFromPoint) {
+    const range = document.caretRangeFromPoint(clientX, clientY);
+    if (isText(range?.startContainer)) return { node: range.startContainer, offset: range.startOffset };
+  } else if (document.caretPositionFromPoint) {
+    const position = document.caretPositionFromPoint(clientX, clientY);
+    if (isText(position?.offsetNode)) return { node: position.offsetNode, offset: position.offset };
+  }
+  const span = document.elementsFromPoint(clientX, clientY)
+    .find((el) => el.tagName === 'SPAN' && layer.contains(el) && isText(el.firstChild));
+  if (!span) return null;
+  const rect = span.getBoundingClientRect();
+  const share = rect.width > 0 ? Math.max(0, Math.min(1, (clientX - rect.left) / rect.width)) : 0;
+  return { node: span.firstChild, offset: Math.round(share * span.firstChild.length) };
+}
+
+/**
+ * The word double-clicked in a page's text layer, with a few words on each
+ * side from the same line of the page (see wordAt), or null.
+ */
+function clickedText(layer, clientX, clientY) {
+  if (!layer) return null;
+  const caret = caretInLayer(layer, clientX, clientY);
+  if (!caret) return null;
+  // pdf.js ends each line of the page with a <br>.
+  let line = '';
+  let index = -1;
+  const { SHOW_TEXT, SHOW_ELEMENT } = window.NodeFilter;
+  const walker = document.createTreeWalker(layer, SHOW_TEXT | SHOW_ELEMENT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.nodeType === Node.ELEMENT_NODE) {
+      if (node.tagName !== 'BR') continue;
+      if (index !== -1) break;
+      line = '';
+      continue;
+    }
+    if (node === caret.node) index = line.length + caret.offset;
+    line += node.data;
+  }
+  return index === -1 ? null : wordAt(line, index);
+}
+
+// ---- the words at the editor's cursor, found on the page ----
+
+/**
+ * Where on the page the words at the cursor are (see wordsAround), looked
+ * for on the lines of the page SyncTeX gives for the source line. SyncTeX
+ * names a whole line of the page, or a point in one of several lines; the
+ * word itself is a much smaller target.
+ * @returns {{page, x, y, width, size}|null} in PDF points from the top left,
+ *          y on the baseline; null for a page shown turned or no match.
+ */
+async function wordPlace(pages, result, words) {
+  if (!words?.word) return null;
+  const records = (result.records?.length ? result.records : [result])
+    .filter((record) => Number.isFinite(record.y));
+  const runs = [];
+  for (const pageNumber of new Set(records.map((record) => record.page))) {
+    const page = pages[pageNumber - 1];
+    if (!page || turnedPage(page)) continue;
+    const viewport = page.getViewport({ scale: 1 });
+    const { items } = await page.getTextContent();
+    // SyncTeX's y is on the baseline of the line it names.
+    const baselines = records.filter((record) => record.page === pageNumber).map((record) => record.y);
+    const onPage = [];
+    for (const item of items) {
+      if (!item.str) continue;
+      const [, b, c, d, left, baseline] = pdfjsLib.Util.transform(viewport.transform, item.transform);
+      if (Math.abs(b) > 0.01 || Math.abs(c) > 0.01) continue; // not upright text
+      if (!baselines.some((y) => Math.abs(y - baseline) <= 3)) continue;
+      onPage.push({ str: item.str, page: pageNumber, left, baseline, width: item.width, size: Math.abs(d) });
+    }
+    onPage.sort((a, b) => (Math.abs(a.baseline - b.baseline) > 1 ? a.baseline - b.baseline : a.left - b.left));
+    runs.push(...onPage);
+  }
+  runs.forEach((run, index) => {
+    const previous = runs[index - 1];
+    run.newLine = !previous || previous.page !== run.page || Math.abs(previous.baseline - run.baseline) > 1;
+  });
+  // Of several places, the one nearest SyncTeX's own answer.
+  const distance = (index) => Math.abs(runs[index].page - result.page) * 10000
+    + Math.abs(runs[index].baseline - result.y);
+  const hit = findInTextRuns(runs, words, distance);
+  if (!hit) return null;
+  const run = runs[hit.run];
+  const length = run.str.length || 1;
+  const x = run.left + (run.width * hit.from) / length;
+  return {
+    page: run.page,
+    x,
+    y: run.baseline,
+    width: (run.width * (hit.to - hit.from)) / length,
+    size: run.size,
+  };
+}
+
+// The mark of a jump from the source: a thin frame around the word, or a
+// short caret where only a point is known. It fades out by itself.
+const MARK_MS = 1800;
+function SyncMarker({ mark, scale }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    const animation = ref.current?.animate?.(
+      [{ opacity: 1 }, { opacity: 1, offset: 0.5 }, { opacity: 0 }],
+      { duration: MARK_MS, easing: 'ease-out', fill: 'forwards' },
+    );
+    return () => animation?.cancel();
+  }, []);
+  const size = (mark.size || 10) * scale;
+  const top = mark.y * scale - size * 0.8;
+  const style = mark.width > 0
+    ? {
+      left: mark.x * scale - 2,
+      top: top - 2,
+      width: mark.width * scale + 4,
+      height: size + 4,
+      background: 'rgb(var(--accent) / 0.14)',
+      boxShadow: '0 0 0 1.5px rgb(var(--accent) / 0.85)',
+      borderRadius: 3,
+    }
+    : {
+      left: mark.x * scale - 1.5,
+      top,
+      width: 3,
+      height: size,
+      background: 'rgb(var(--accent))',
+      borderRadius: 2,
+    };
+  return <div ref={ref} className="absolute pointer-events-none" style={style} />;
 }
 
 function PdfPage({ page, scale, dpr = 1, visible, highlight, onDoubleClickAt, onLink }) {
@@ -144,7 +295,8 @@ function PdfPage({ page, scale, dpr = 1, visible, highlight, onDoubleClickAt, on
     // Convert CSS px → PDF points (top-left origin, matching synctex)
     const x = (e.clientX - rect.left) / scale;
     const y = (e.clientY - rect.top) / scale;
-    onDoubleClickAt({ page: page.pageNumber, x, y, ...turnedPage(page) });
+    const clicked = clickedText(textLayerRef.current, e.clientX, e.clientY);
+    onDoubleClickAt({ page: page.pageNumber, x, y, ...turnedPage(page) }, clicked);
   };
 
   return (
@@ -190,22 +342,8 @@ function PdfPage({ page, scale, dpr = 1, visible, highlight, onDoubleClickAt, on
           {page.pageNumber}
         </div>
       )}
-      {/* SyncTeX forward-search flash */}
-      {highlight && (
-        <div
-          className="absolute pointer-events-none rounded-sm animate-pulse"
-          style={{
-            left: Math.max(0, (highlight.h ?? highlight.x) * scale - 4),
-            // SyncTeX's v is the box's baseline (its bottom), so the box
-            // starts one box height above it.
-            top: Math.max(0, ((highlight.v ?? highlight.y) - (highlight.height || 0)) * scale - 3),
-            width: Math.max(24, (highlight.width || 60) * scale + 8),
-            height: Math.max(10, (highlight.height || 14) * scale + 6),
-            background: 'rgb(var(--accent) / 0.28)',
-            outline: '2px solid rgb(var(--accent) / 0.7)',
-          }}
-        />
-      )}
+      {/* Where a jump from the source landed */}
+      {highlight && <SyncMarker key={highlight.id} mark={highlight} scale={scale} />}
     </div>
   );
 }
@@ -229,13 +367,14 @@ const PdfViewer = forwardRef(function PdfViewer(
   const [fitMode, setFitMode] = useState('width');
   const [visibleSet, setVisibleSet] = useState(() => new Set([1, 2]));
   const [currentPage, setCurrentPage] = useState(1);
-  const [highlight, setHighlight] = useState(null); // {page,h,v,width,height}
+  const [highlight, setHighlight] = useState(null); // {id, page, x, y, width, size}
 
   const docRef = useRef(null);
   const requestSeq = useRef(0);
   const scrollerRef = useRef(null);
   const observerRef = useRef(null);
   const highlightTimer = useRef(null);
+  const jumpSeq = useRef(0);
   const linkTimer = useRef(null);
 
   // ---- document loading ----
@@ -355,16 +494,49 @@ const PdfViewer = forwardRef(function PdfViewer(
 
   // ---- forward search (source → PDF) ----
   useImperativeHandle(ref, () => ({
-    jumpTo({ page, h, v, x, y, width, height }) {
+    /**
+     * Show where a source line is: `result` is the SyncTeX answer (see the
+     * /synctex/view route), `words` the words at the cursor (wordsAround).
+     * The word is marked when it is found on the lines SyncTeX names, else
+     * the point SyncTeX gives. Scrolls only when the mark is not in view.
+     */
+    async jumpTo(result, words) {
+      const seq = ++jumpSeq.current;
+      let mark = null;
+      try {
+        mark = await wordPlace(pages, result, words);
+      } catch (error) {
+        console.error('[PdfViewer] Text lookup failed:', error);
+      }
+      if (seq !== jumpSeq.current) return;
+      if (!mark) {
+        const x = Number.isFinite(result.x) ? result.x : result.h;
+        const y = Number.isFinite(result.y) ? result.y : result.v;
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+        mark = { page: result.page, x, y, width: 0, size: 10 };
+      }
       const scroller = scrollerRef.current;
-      if (!scroller) return;
-      const el = scroller.querySelector(`[data-page="${page}"]`);
+      const el = scroller?.querySelector(`[data-page="${mark.page}"]`);
       if (!el) return;
-      const targetY = el.offsetTop + ((v ?? y ?? 0) * scale) - scroller.clientHeight / 3;
-      scroller.scrollTo({ top: Math.max(0, targetY), behavior: 'smooth' });
-      setHighlight({ page, h, v, x, y, width, height });
+      const size = (mark.size || 10) * scale;
+      const top = el.offsetTop + mark.y * scale - size;
+      const bottom = el.offsetTop + mark.y * scale + size * 0.3;
+      const left = el.offsetLeft + mark.x * scale;
+      const right = left + (mark.width || 0) * scale;
+      const margin = 40;
+      const fitsDown = top >= scroller.scrollTop + margin
+        && bottom <= scroller.scrollTop + scroller.clientHeight - margin;
+      const fitsAcross = left >= scroller.scrollLeft && right <= scroller.scrollLeft + scroller.clientWidth;
+      if (!fitsDown || !fitsAcross) {
+        scroller.scrollTo({
+          top: fitsDown ? scroller.scrollTop : Math.max(0, (top + bottom - scroller.clientHeight) / 2),
+          left: fitsAcross ? scroller.scrollLeft : Math.max(0, (left + right - scroller.clientWidth) / 2),
+          behavior: 'smooth',
+        });
+      }
+      setHighlight({ ...mark, id: seq });
       clearTimeout(highlightTimer.current);
-      highlightTimer.current = setTimeout(() => setHighlight(null), 2400);
+      highlightTimer.current = setTimeout(() => setHighlight(null), MARK_MS + 100);
     },
     /** How page `number` is shown when it is shown turned, else null. */
     turnedPage: (number) => turnedPage(pages[number - 1]),
@@ -404,10 +576,10 @@ const PdfViewer = forwardRef(function PdfViewer(
     linkTimer.current = setTimeout(() => followLink(link), 260);
   };
 
-  const handleDoubleClickAt = useCallback((pos) => {
-    // Position-based SyncTeX lookup — strictly more reliable than
-    // matching selected text against the source.
-    onSyncEdit?.(pos);
+  const handleDoubleClickAt = useCallback((pos, clicked) => {
+    // SyncTeX finds the source line from the position; the clicked word
+    // then narrows that down to the word in the line.
+    onSyncEdit?.(pos, clicked);
   }, [onSyncEdit]);
 
   // ---- empty / first-compile states ----

@@ -946,14 +946,16 @@ export default function EditorView() {
   saveShortcutRef.current = handleSave;
 
   // --- SyncTeX inverse search: double-click in PDF -> source line ---
-  const handleSyncEdit = async (position) => {
+  // `clicked`: the word under the click and its neighbours, as the PDF shows
+  // them; the editor looks for it near the line SyncTeX gives.
+  const handleSyncEdit = async (position, clicked) => {
     try {
       // The position is as the viewer shows the page; for a page shown
       // turned (a landscape page) it says how, and the server allows for it.
       const res = await api.get(`/projects/${id}/synctex/edit`, { params: position });
       const { file, line } = res.data.data;
       if (!file) return; // location resolved to a class/package file
-      showSourceLine(file, line);
+      showSourceLine(file, line, clicked);
     } catch (err) {
       // 404 = not compiled yet / no mapping at that spot - silently ignore
       if (err.response?.status !== 404) console.error('SyncTeX edit failed', err);
@@ -970,13 +972,13 @@ export default function EditorView() {
   // click in the log). In the "PDF only" layout the editor is not on
   // screen: the layout goes back to split, or the jump would happen out of
   // sight.
-  const showSourceLine = (file, line) => {
+  const showSourceLine = (file, line, clicked = null) => {
     const editorHidden = workspaceMode === 'pdf';
     if (editorHidden) setWorkspaceMode('split');
     if (!editorHidden && file === activeFileRef.current && contentPathRef.current === file) {
-      editorApiRef.current?.scrollToLine(line);
+      editorApiRef.current?.scrollToLine(line, clicked);
     } else {
-      pendingJumpLine.current = line;
+      pendingJumpLine.current = { line, clicked };
       // Gives the file its own tab, not just the editor content. For the
       // file already open, the jump runs once the editor is back.
       if (file !== activeFileRef.current) openFile(file);
@@ -990,10 +992,13 @@ export default function EditorView() {
   useEffect(() => {
     if (loading || workspaceMode === 'pdf') return;
     if (pendingJumpLine.current != null) {
-      const line = pendingJumpLine.current;
+      const { line, clicked } = pendingJumpLine.current;
       pendingJumpLine.current = null;
-      // next tick: let CodeMirror receive the new doc first
-      setTimeout(() => editorApiRef.current?.scrollToLine(line), 50);
+      // The editor's own effects (which load the new text) have run before
+      // this one, so the jump goes now: its scroll replaces the one of the
+      // file switch instead of following it a moment later.
+      if (editorApiRef.current) editorApiRef.current.scrollToLine(line, clicked);
+      else setTimeout(() => editorApiRef.current?.scrollToLine(line, clicked), 50);
     } else if (pendingJumpChar.current != null) {
       const position = pendingJumpChar.current;
       pendingJumpChar.current = null;
@@ -1014,16 +1019,17 @@ export default function EditorView() {
 
   // --- SyncTeX forward search: cursor line -> PDF position (Ctrl+Alt+J) ---
   const handleSyncView = async () => {
-    const line = editorApiRef.current?.getCursorLine?.();
-    if (!line) return;
+    const cursor = editorApiRef.current?.getCursorContext?.();
+    if (!cursor?.line) return;
     try {
-      const params = { file: activeFileRef.current, line };
+      const params = { file: activeFileRef.current, line: cursor.line };
       let res = await api.get(`/projects/${id}/synctex/view`, { params });
       // The line is on a page the viewer shows turned (a landscape page):
       // ask again for the place as it is on screen.
       const turned = pdfViewerRef.current?.turnedPage?.(res.data.data.page);
       if (turned) res = await api.get(`/projects/${id}/synctex/view`, { params: { ...params, ...turned } });
-      pdfViewerRef.current?.jumpTo(res.data.data);
+      // The words at the cursor let the viewer mark the word itself.
+      pdfViewerRef.current?.jumpTo(res.data.data, cursor.words);
     } catch (err) {
       if (err.response?.status !== 404) console.error('SyncTeX view failed', err);
     }

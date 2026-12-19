@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, CheckCircle2, ChevronRight, FileArchive, Github, KeyRound, Loader2, Lock, Plus, Search, Upload,
+  AlertTriangle, CheckCircle2, ChevronRight, FileArchive, Github, Info, KeyRound, Loader2, Lock, Plus, Search, Upload,
 } from 'lucide-react';
+import { describeSkipped } from './importNotes.js';
 import { GITHUB_CHANGED, getGithubStatus, listGithubRepos } from '../../services/github.js';
 import GithubConnectDialog from '../Github/GithubConnectDialog.jsx';
 import api from '../../services/api.js';
@@ -368,6 +369,7 @@ export function GithubImportStep({ onBack, onImported }) {
 
 export function ImportResult({ result, onOpen }) {
   const { data: project, imported, skipped = [], otherFiles = 0, mainFile, compiler } = result;
+  const notes = describeSkipped(skipped);
   return (
     <div className="flex flex-col flex-1">
       <div className="mb-6 flex items-start gap-4">
@@ -381,21 +383,21 @@ export function ImportResult({ result, onOpen }) {
         </div>
       </div>
 
-      <div className="rounded-2xl border border-warn/40 bg-warn/5 p-5 flex-1">
-        <p className="text-sm font-semibold text-ink mb-1">
-          {skipped.length} file{skipped.length === 1 ? ' was' : 's were'} left out
-        </p>
-        <p className="text-xs text-muted mb-3">
-          TexOwl keeps LaTeX sources, bibliographies and PDF, PNG, JPG, WebP or EPS images. If the document uses one of these files, convert it (for example .svg to .pdf) and upload it in the editor.
-        </p>
-        <ul className="max-h-56 overflow-y-auto space-y-1.5 text-xs">
-          {skipped.map((s) => (
-            <li key={s.path} className="flex gap-3">
-              <span className="font-mono text-ink truncate flex-1" title={s.path}>{s.path}</span>
-              <span className="text-muted flex-shrink-0">{s.reason}</span>
-            </li>
-          ))}
-        </ul>
+      {/* Same quiet style as the notes in the GitHub push window. */}
+      <div className="flex flex-1 items-start gap-2.5 rounded-xl border border-line bg-well/60 px-4 py-3 text-[13px] leading-5 text-muted [&_b]:font-semibold [&_b]:text-ink" role="status">
+        <Info size={15} className="mt-0.5 flex-shrink-0 text-muted" />
+        <div className="min-w-0 flex-1">
+          <b>{notes.title}</b>
+          {notes.notes.map((note) => <p key={note} className="mt-1">{note}</p>)}
+          <ul className="mt-2 max-h-56 space-y-0.5 overflow-auto border-t border-line pt-2 text-xs">
+            {notes.items.map((item) => (
+              <li key={item.path} className="flex justify-between gap-3">
+                <span className="truncate font-mono text-ink" title={item.path}>{item.path}</span>
+                <span className="flex-shrink-0 text-muted">{item.text}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
       </div>
 
       <SubmitBar onClick={onOpen}>Open project</SubmitBar>

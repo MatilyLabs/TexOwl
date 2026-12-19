@@ -15,7 +15,7 @@ import { ensureProjectHistory, removeProjectHistory } from '../services/historyS
 import { isPushing } from '../services/githubPublish.js';
 import multer from 'multer';
 import { uploadQuarantineDir } from '../config/paths.js';
-import { FILE_LIMITS, isIgnoredBuildArtifact, uploadedFileName } from '../security/filePolicy.js';
+import { FILE_LIMITS, formatLimit, isIgnoredBuildArtifact, uploadedFileName } from '../security/filePolicy.js';
 import { requireLocalAction } from '../middleware/localAction.js';
 import { importGithub, importUpload } from '../services/projectImport.js';
 import { openTexFile } from '../services/openPath.js';
@@ -127,7 +127,8 @@ const importArchive = multer({
     destination: (_req, _file, callback) => callback(null, uploadQuarantineDir),
     filename: (_req, _file, callback) => callback(null, uuidv4()),
   }),
-  limits: { fileSize: FILE_LIMITS.maxProjectBytes, files: 1, fields: 5 },
+  // The archive is streamed to disk and read in pieces, never held whole.
+  limits: { fileSize: FILE_LIMITS.maxArchiveBytes, files: 1, fields: 5 },
 }).single('file');
 
 const importReply = (res, result) => {
@@ -159,15 +160,14 @@ router.post('/import/upload', requireLocalAction, (req, res, next) => {
         return res.status(tooBig ? 413 : 400).json({
           error: true,
           message: tooBig
-            ? `The file is larger than ${Math.floor(FILE_LIMITS.maxProjectBytes / 1024 / 1024)} MB.`
+            ? `The file is larger than ${formatLimit(FILE_LIMITS.maxArchiveBytes)}, the most TexOwl can import in one archive.`
             : `Upload rejected: ${uploadError.message}`,
         });
       }
       if (!req.file) return res.status(400).json({ error: true, message: 'Choose a .zip file to upload.' });
-      const buffer = fs.readFileSync(stored);
       const result = await importUpload({
         fileName: uploadedFileName(req.file.originalname),
-        buffer,
+        filePath: stored,
         name: req.body.name,
         compiler: req.body.compiler,
         location: req.body.location,

@@ -15,8 +15,9 @@ import {
   closeEnvironmentOnEnter,
   createLatexCompletionSource,
 } from './extensions/latexAutocomplete.js';
-import { latexSyntaxLinter } from './extensions/latexDiagnostics.js';
+import { isGeneratedFile, latexSyntaxLinter } from './extensions/latexDiagnostics.js';
 import { buildSnippet } from './toolbarSnippets.js';
+import { findClickedText, wordsAround } from './syncTextMatch.js';
 import ContextMenu from '../Common/ContextMenu.jsx';
 import {
   CircleAlert, Clipboard, ClipboardPaste, Copy, Crosshair, Scissors, Trash2,
@@ -26,36 +27,63 @@ import {
 // the update listener can tell them apart from real user edits.
 const programmaticChange = Annotation.define();
 
-// SyncTeX target line: a teal band that marks where a PDF double-click
-// landed, then fades. Cleared when another file's text is loaded.
-const SYNC_LINE_MS = 4000;
-const setSyncLine = StateEffect.define(); // value: line start position, or null to clear
-const syncLineMark = Decoration.line({ class: 'cm-sync-line' });
-const syncLineField = StateField.define({
+// Where a jump (PDF double-click, log entry) landed: the word, briefly
+// tinted in the accent colour, fading out. Cleared when another file's text
+// is loaded.
+const SYNC_FLASH_MS = 1600;
+const setSyncFlash = StateEffect.define(); // value: {from, to, turn}, or null to clear
+// Two classes with the same look but differently named animations, so that
+// hitting the same word again restarts the fade.
+const syncFlashMarks = [0, 1].map((turn) => Decoration.mark({ class: `cm-sync-flash cm-sync-flash-${turn}` }));
+const syncFlashField = StateField.define({
   create: () => Decoration.none,
   update(marks, tr) {
     if (tr.docChanged && tr.annotation(programmaticChange)) return Decoration.none;
     let next = marks.map(tr.changes);
     for (const effect of tr.effects) {
-      if (effect.is(setSyncLine)) {
-        next = effect.value == null ? Decoration.none : Decoration.set([syncLineMark.range(effect.value)]);
-      }
+      if (!effect.is(setSyncFlash)) continue;
+      const range = effect.value;
+      next = range && range.to > range.from
+        ? Decoration.set([syncFlashMarks[range.turn].range(range.from, range.to)])
+        : Decoration.none;
     }
     return next;
   },
   provide: (field) => EditorView.decorations.from(field),
 });
-const syncLineTheme = EditorView.baseTheme({
-  '.cm-line.cm-sync-line': {
-    animation: `cm-sync-line-flash ${SYNC_LINE_MS}ms ease-out forwards`,
-  },
-  '@keyframes cm-sync-line-flash': {
-    '0%': { backgroundColor: 'rgba(47, 191, 160, 0.42)', boxShadow: 'inset 4px 0 0 #2FBFA0' },
-    '12%': { backgroundColor: 'rgba(47, 191, 160, 0.3)', boxShadow: 'inset 4px 0 0 #2FBFA0' },
-    '75%': { backgroundColor: 'rgba(47, 191, 160, 0.28)', boxShadow: 'inset 4px 0 0 #2FBFA0' },
-    '100%': { backgroundColor: 'rgba(47, 191, 160, 0)', boxShadow: 'inset 4px 0 0 rgba(47, 191, 160, 0)' },
-  },
+const flashFrames = {
+  '0%': { backgroundColor: 'rgb(var(--accent) / 0.45)' },
+  '30%': { backgroundColor: 'rgb(var(--accent) / 0.35)' },
+  '100%': { backgroundColor: 'rgb(var(--accent) / 0)' },
+};
+const syncFlashTheme = EditorView.baseTheme({
+  '.cm-sync-flash': { borderRadius: '2px' },
+  '.cm-sync-flash-0': { animation: `cm-sync-flash-0 ${SYNC_FLASH_MS}ms ease-out forwards` },
+  '.cm-sync-flash-1': { animation: `cm-sync-flash-1 ${SYNC_FLASH_MS}ms ease-out forwards` },
+  '@keyframes cm-sync-flash-0': flashFrames,
+  '@keyframes cm-sync-flash-1': flashFrames,
 });
+
+// The first word of a line (from its first non-blank character), to mark
+// when only the line of a jump is known.
+function lineLead(line) {
+  const text = line.text;
+  const start = text.search(/\S/);
+  if (start === -1) return { from: line.from, to: line.from };
+  const rest = text.slice(start).search(/\s/);
+  const length = Math.min(rest === -1 ? text.length - start : rest, 60);
+  return { from: line.from + start, to: line.from + start + length };
+}
+
+// True when `pos` is shown inside the editor's scroll area, clear of its edges.
+function inView(view, pos) {
+  const coords = view.coordsAtPos(pos);
+  if (!coords) return false;
+  const box = view.scrollDOM.getBoundingClientRect();
+  const margin = view.defaultLineHeight * 2;
+  return coords.top >= box.top + margin && coords.bottom <= box.bottom - margin
+    && coords.left >= box.left && coords.right <= box.right;
+}
 
 // Tab: take the highlighted suggestion; else indent the selected lines, or
 // insert one step of indentation at the cursor. (Without this, Tab moved
@@ -84,7 +112,8 @@ const LatexEditor = forwardRef(({
   const themeCompartment = useRef(new Compartment());
   const fontCompartment = useRef(new Compartment());
   const wrapCompartment = useRef(new Compartment());
-  const syncLineTimerRef = useRef(null);
+  const syncFlashTimerRef = useRef(null);
+  const syncFlashTurnRef = useRef(0);
   const activeFileRef = useRef(activeFile);
   activeFileRef.current = activeFile;
   const settingsRef = useRef({ theme, fontSize, wordWrap });
@@ -207,30 +236,47 @@ const LatexEditor = forwardRef(({
       });
       view.focus();
     },
-    // Scroll to a 1-indexed line number and mark it (SyncTeX jumps)
-    scrollToLine: (lineNum) => {
+    // Go to a 1-indexed line (SyncTeX jumps, log entries). With `clicked`
+    // (the word double-clicked in the PDF and its neighbours) the cursor
+    // goes to that word when it is found near the line. The target is
+    // marked briefly and scrolled to the middle unless it is already in
+    // view, in one transaction.
+    scrollToLine: (lineNum, clicked = null) => {
       if (!viewRef.current) return;
       const view = viewRef.current;
       const doc = view.state.doc;
-      const clampedLine = Math.max(1, Math.min(lineNum, doc.lines));
-      const lineInfo = doc.line(clampedLine);
-      view.dispatch({
-        selection: { anchor: lineInfo.from, head: lineInfo.from },
-        effects: [
-          setSyncLine.of(null), // restart the flash when the same line is hit again
-          EditorView.scrollIntoView(lineInfo.from, { y: 'center' }),
-        ],
-      });
-      view.dispatch({ effects: setSyncLine.of(lineInfo.from) });
-      clearTimeout(syncLineTimerRef.current);
-      syncLineTimerRef.current = setTimeout(() => {
-        if (viewRef.current === view) view.dispatch({ effects: setSyncLine.of(null) });
-      }, SYNC_LINE_MS + 100);
+      const lineInfo = doc.line(Math.max(1, Math.min(Math.round(lineNum) || 1, doc.lines)));
+      const word = clicked ? findClickedText(doc.toString(), lineInfo.number, clicked) : null;
+      const target = word || lineLead(lineInfo);
+      syncFlashTurnRef.current ^= 1;
       view.focus();
-    }
+      view.dispatch({
+        selection: { anchor: target.from },
+        effects: [
+          setSyncFlash.of({ ...target, turn: syncFlashTurnRef.current }),
+          ...(inView(view, target.from) ? [] : [EditorView.scrollIntoView(target.from, { y: 'center', xMargin: 80 })]),
+        ],
+        userEvent: 'select',
+      });
+      clearTimeout(syncFlashTimerRef.current);
+      syncFlashTimerRef.current = setTimeout(() => {
+        if (viewRef.current === view) view.dispatch({ effects: setSyncFlash.of(null) });
+      }, SYNC_FLASH_MS + 100);
+    },
+    // The cursor's line and the words around it (for a jump to the PDF).
+    getCursorContext: () => {
+      const view = viewRef.current;
+      if (!view) return null;
+      const { doc, selection } = view.state;
+      const head = selection.main.head;
+      const line = doc.lineAt(head);
+      const from = doc.line(Math.max(1, line.number - 1)).from;
+      const to = doc.line(Math.min(doc.lines, line.number + 1)).to;
+      return { line: line.number, words: wordsAround(doc.sliceString(from, to), head - from) };
+    },
   }), [runEditorCommand]);
 
-  useEffect(() => () => clearTimeout(syncLineTimerRef.current), []);
+  useEffect(() => () => clearTimeout(syncFlashTimerRef.current), []);
 
   const themeExtension = (name) => (name === 'light' ? duskLight : duskNight);
   const fontExtension = (size) => EditorView.theme({ "&": { fontSize: `${size}px` } });
@@ -265,10 +311,10 @@ const LatexEditor = forwardRef(({
       }),
       closeBrackets(),
       bracketMatching(),
-      latexSyntaxLinter,
+      isGeneratedFile(filePath) ? [] : latexSyntaxLinter,
       lintGutter(),
-      syncLineField,
-      syncLineTheme,
+      syncFlashField,
+      syncFlashTheme,
       EditorView.updateListener.of((update) => {
         if (!update.docChanged || !onChangeRef.current) return;
         // Skip our own programmatic syncs — reporting them as edits would
@@ -294,6 +340,8 @@ const LatexEditor = forwardRef(({
       fontCompartment.current.reconfigure(fontExtension(f)),
       wrapCompartment.current.reconfigure(wrapExtension(w)),
       languageRef.current.reconfigure(languageForFile(filePath)),
+      // A jump mark left in the parked state would flash again on return.
+      setSyncFlash.of(null),
     ];
   };
 
@@ -383,18 +431,20 @@ const LatexEditor = forwardRef(({
 
   return (
     <div
-      className="relative h-full w-full overflow-y-auto text-left text-sm font-mono [&>.cm-editor]:h-full [&>.cm-editor]:w-full"
+      className="relative h-full w-full overflow-hidden text-left text-sm font-mono"
       onContextMenu={(event) => {
         event.preventDefault();
         const selection = viewRef.current?.state.selection.main;
         setContextMenu({ x: event.clientX, y: event.clientY, hasSelection: Boolean(selection && !selection.empty) });
       }}
     >
-      {/* min-h-full, not h-full: this box must grow with the document. Held
-          at the panel's height it overflows, CodeMirror takes it for the
-          scroll container, and scrollIntoView (SyncTeX jumps, search) moves
-          nothing, so the target line stays off-screen. */}
-      <div ref={editorRef} className="min-h-full w-full" />
+      {/* The editor is exactly the panel's size, so CodeMirror's own scroller
+          is the one that scrolls: scrollIntoView (jumps, search) and drag
+          selection move it, its horizontal scrollbar sits at the bottom of
+          the panel, and the gutter and the clickable text area reach the
+          bottom for a short file. (Before, the editor grew with the text
+          inside a scrolling box and these did not all hold.) */}
+      <div ref={editorRef} className="h-full w-full [&>.cm-editor]:h-full" />
       {contextMenu && (
         <ContextMenu items={contextItems} pos={contextMenu} onClose={() => setContextMenu(null)} />
       )}

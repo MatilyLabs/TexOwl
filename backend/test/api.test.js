@@ -267,6 +267,14 @@ test('forward search: source line maps to a PDF position', async () => {
   assert.equal(status, 200);
   assert.equal(body.data.page, 1);
   assert.ok(body.data.v > 0 && body.data.v < 800, `v out of range: ${body.data.v}`);
+  // Every place of the line comes along, in reading order, the answer among them.
+  const { records } = body.data;
+  assert.ok(Array.isArray(records) && records.length >= 1);
+  assert.ok(records.some((place) => place.x === body.data.x && place.y === body.data.y));
+  for (let i = 1; i < records.length; i += 1) {
+    const [a, b] = [records[i - 1], records[i]];
+    assert.ok(a.page < b.page || (a.page === b.page && a.v <= b.v), 'records in reading order');
+  }
 });
 
 test('inverse search: PDF position maps back to the source', async () => {
@@ -878,7 +886,7 @@ test('import: a zip becomes a project; GitHub input is validated', { timeout: 18
     assert.equal(imported.main_file, 'main.tex');
     assert.equal(imported.compiler, 'xelatex');
     assert.equal(res.body.imported, 2);
-    assert.deepEqual(res.body.skipped, [{ path: 'figure.svg', reason: 'file type not supported' }]);
+    assert.deepEqual(res.body.skipped, [{ path: 'figure.svg', reason: 'file type not supported', kind: 'type' }]);
 
     const files = await jfetch(`${BASE}/projects/${imported.id}/files`);
     const paths = JSON.stringify(files.body);
@@ -939,6 +947,33 @@ test('import: a zip becomes a project; GitHub input is validated', { timeout: 18
     assert.ok(fs.existsSync(path.join(TEST_DATA_DIR, 'builds', epsId, 'eps-cache', 'figures', 'line-eps-converted-to.pdf')));
   } finally {
     await jfetch(`${BASE}/projects/${epsId}`, { method: 'DELETE' });
+  }
+
+  // A figure bigger than the old 10 MB limit is imported, and can be uploaded
+  // into a project from the file tree as well.
+  const bigEps = `%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 10 10\n${'% padding\n'.repeat(1_200_000)}showpage\n`;
+  assert.ok(bigEps.length > 11 * 1024 * 1024);
+  const bigProject = await upload(await zipOf({
+    'main.tex': '\\documentclass{article}\\usepackage{graphicx}\\begin{document}\\includegraphics{figs/fig15.eps}\\end{document}\n',
+    'figs/fig15.eps': bigEps,
+  }), 'big.zip');
+  assert.equal(bigProject.status, 201, JSON.stringify(bigProject.body));
+  const bigId = bigProject.body.data.id;
+  try {
+    assert.equal(bigProject.body.imported, 2);
+    assert.deepEqual(bigProject.body.skipped, []);
+    const download = await fetch(`${BASE}/projects/${bigId}/files/figs/fig15.eps?download=1`);
+    assert.equal(download.status, 200);
+    assert.equal((await download.arrayBuffer()).byteLength, bigEps.length);
+
+    const form = new FormData();
+    form.append('files', new Blob([bigEps]), 'second.eps');
+    const uploaded = await fetch(`${BASE}/projects/${bigId}/files/upload`, { method: 'POST', headers: { 'X-TexOwl': '1' }, body: form });
+    const uploadedBody = await uploaded.json();
+    assert.equal(uploaded.status, 200, JSON.stringify(uploadedBody));
+    assert.deepEqual(uploadedBody.saved, ['second.eps']);
+  } finally {
+    await jfetch(`${BASE}/projects/${bigId}`, { method: 'DELETE' });
   }
 });
 

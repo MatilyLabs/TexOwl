@@ -27,7 +27,7 @@ import { spawn } from 'child_process';
 import db from '../db/database.js';
 import { dataDir, projectPath, hasCustomLocation, resolveInProject } from '../config/paths.js';
 import {
-  checkProjectCapacity, isIgnoredBuildArtifact, validateFileBuffer, validateRelativePath,
+  checkProjectCapacity, isIgnoredBuildArtifact, validateFileOnDisk, validateRelativePath,
 } from '../security/filePolicy.js';
 import {
   checkpointProject, getProjectHistoryState, historyEvents, writeHistoryBundle,
@@ -539,20 +539,23 @@ export function resolveChanges(projectId, paths, action) {
           db.prepare('DELETE FROM files WHERE project_id = ? AND path = ?').run(projectId, rel);
           continue;
         }
-        const buffer = fs.readFileSync(inFolder);
-        const problem = validateFileBuffer(buffer, valid.extension);
+        // Checked and copied on disk: a large figure is not read into memory.
+        const problem = validateFileOnDisk(inFolder, valid.extension);
         if (problem) { skipped.push({ path: rel, reason: problem }); continue; }
+        const incomingBytes = fs.statSync(inFolder).size;
         const exists = fs.existsSync(inProject);
         const capacity = checkProjectCapacity(projectId, {
           additionalFiles: exists ? 0 : 1,
-          additionalBytes: buffer.length,
+          additionalBytes: incomingBytes,
           replacedBytes: exists ? fs.statSync(inProject).size : 0,
         });
         if (capacity) { skipped.push({ path: rel, reason: capacity }); continue; }
-        atomicWrite(inProject, buffer);
+        fs.mkdirSync(path.dirname(inProject), { recursive: true });
+        fs.copyFileSync(inFolder, `${inProject}.texowl-partial`);
+        fs.renameSync(`${inProject}.texowl-partial`, inProject);
         if (!exists) {
           db.prepare('INSERT INTO files (id, project_id, path, type, size_bytes) VALUES (?, ?, ?, ?, ?)')
-            .run(crypto.randomUUID(), projectId, rel, 'file', buffer.length);
+            .run(crypto.randomUUID(), projectId, rel, 'file', incomingBytes);
         }
       } else if (action === 'keep') {
         // The folder's version is moved to .texowl/replaced/, never deleted

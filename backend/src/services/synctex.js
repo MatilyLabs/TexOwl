@@ -228,8 +228,10 @@ export async function syncEdit(projectId, mainFile, page, x, y, shown = null) {
  * Source location → PDF position (forward search).
  * With `shown` (how the viewer shows the page the line is on, see
  * fromShownPoint) the answer is a place in that picture.
- * @returns {{page: number, x, y, h, v, width, height}} coordinates in
- *          PDF points, top-left origin; h/v is the containing box origin.
+ * @returns {{page: number, x, y, h, v, width, height, records}} coordinates
+ *          in PDF points, top-left origin; h/v is the containing box origin.
+ *          `records`: every place SyncTeX gives for the line, each of the
+ *          same form, in reading order.
  */
 export async function syncView(projectId, mainFile, file, line, column = 1, shown = null) {
   const outDir = ensureSynctexFile(projectId, mainFile);
@@ -246,22 +248,42 @@ export async function syncView(projectId, mainFile, file, line, column = 1, show
     ['view', '-i', `${line}:${column}:${absSource}`, '-o', pdfName], outDir,
   );
 
-  const num = (name) => parseFloat(new RegExp(`^${name}:(-?[\\d.]+)$`, 'm').exec(stdout)?.[1] ?? 'NaN');
-  const page = parseInt(/^Page:(\d+)$/m.exec(stdout)?.[1] ?? '0', 10);
-
-  if (!page) {
+  const found = viewRecords(stdout);
+  if (!found.length) {
     const err = new Error('No PDF location found for that line.');
     err.status = 404;
     throw err;
   }
 
-  const found = {
-    page,
-    x: num('x'), y: num('y'),
-    h: num('h'), v: num('v'),
-    width: num('W'), height: num('H'),
-  };
-  const origin = shown ? turnedOriginOf(path.join(outDir, `${baseOf(mainFile)}.synctex.gz`), page) : null;
+  // The first record is SyncTeX's own answer. A line that spreads over
+  // several lines of the PDF (a paragraph written on one source line) has a
+  // record for each, and they do not come in reading order: all of them go
+  // along, in reading order, so the viewer can pick the one that holds the
+  // word at the cursor.
+  const gz = path.join(outDir, `${baseOf(mainFile)}.synctex.gz`);
+  const places = found.slice(0, MAX_RECORDS).map((record) => placeOf(record, gz, shown));
+  const records = [...places].sort((a, b) => a.page - b.page || a.v - b.v || a.x - b.x);
+  return { ...places[0], records };
+}
+
+const MAX_RECORDS = 64;
+
+/** Every place `synctex view` gives, in the order it gives them. */
+export function viewRecords(stdout) {
+  const records = [];
+  const record = /^Page:(\d+)\r?\nx:(-?[\d.]+)\r?\ny:(-?[\d.]+)\r?\nh:(-?[\d.]+)\r?\nv:(-?[\d.]+)\r?\nW:(-?[\d.]+)\r?\nH:(-?[\d.]+)/gm;
+  for (const match of stdout.matchAll(record)) {
+    const [page, x, y, h, v, width, height] = match.slice(1).map(Number);
+    if (page >= 1) records.push({ page, x, y, h, v, width, height });
+  }
+  return records;
+}
+
+// One record of `synctex view` as the viewer will mark it.
+function placeOf(record, gz, shown) {
+  const found = { ...record };
+  const { page } = found;
+  const origin = shown ? turnedOriginOf(gz, page) : null;
   // SyncTeX sometimes names a box that does not hold the place it found, or
   // the box around all turned contents instead of a line in it (empty with
   // pdfTeX and LuaTeX, as large as the contents with XeTeX). The place

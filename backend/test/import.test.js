@@ -64,7 +64,7 @@ test('selectProjectFiles strips one wrapper folder and skips what TexOwl does no
     '__MACOSX/repo-main/._main.tex': 'mac noise',
     'repo-main/../escape.tex': 'nope',
   });
-  const { accepted, skipped, otherFiles } = selectProjectFiles(readZipEntries(zip));
+  const { accepted, skipped, otherFiles } = await selectProjectFiles(readZipEntries(zip));
   assert.equal(otherFiles, 2, 'scripts and licences are counted, not listed');
   assert.deepEqual(accepted.map((f) => f.path).sort(), ['figs/plot.png', 'main.tex', 'refs.bib']);
   const reasons = Object.fromEntries(skipped.map((s) => [s.path, s.reason]));
@@ -82,7 +82,7 @@ test('EPS figures are kept when their content really is PostScript', async () =>
     'figs/preview.eps': dosEps,
     'figs/renamed.eps': PNG,
   });
-  const { accepted, skipped } = selectProjectFiles(readZipEntries(zip));
+  const { accepted, skipped } = await selectProjectFiles(readZipEntries(zip));
   assert.deepEqual(accepted.map((f) => f.path).sort(), ['figs/plot.eps', 'figs/preview.eps', 'main.tex']);
   assert.deepEqual(skipped.map((s) => s.path), ['figs/renamed.eps']);
   assert.match(skipped[0].reason, /do not match/);
@@ -106,7 +106,7 @@ test('data, figure code, Lua and fonts that LaTeX reads are kept', async () => {
     'fonts/fake.ttf': 'not a font',
     'figs/vector.svg': '<svg/>',
   });
-  const { accepted, skipped } = selectProjectFiles(readZipEntries(zip));
+  const { accepted, skipped } = await selectProjectFiles(readZipEntries(zip));
   assert.deepEqual(accepted.map((f) => f.path).sort(), [
     'data/results.csv', 'data/series.dat', 'data/table.tsv', 'figs/drawing.pdf_tex', 'figs/plot.pgf',
     'figs/plot.tikz', 'fonts/Body.ttf', 'fonts/Head.otf', 'main.tex', 'main.xmpdata', 'scripts/helpers.lua',
@@ -179,7 +179,7 @@ test('names in a zip that are UTF-8 without the UTF-8 mark are read as UTF-8', a
 test('a zip with a file and a folder of the same name keeps one and reports the other', async () => {
   const entry = (name) => ({ path: name, size: 10, read: () => Buffer.from(doc()) });
   for (const order of [['main.tex', 'a.tex', 'a.tex/b.tex'], ['main.tex', 'a.tex/b.tex', 'a.tex'], ['main.tex', 'A.tex/b.tex', 'a.tex']]) {
-    const { accepted, skipped } = selectProjectFiles(order.map(entry));
+    const { accepted, skipped } = await selectProjectFiles(order.map(entry));
     assert.equal(accepted.length, 2, JSON.stringify(accepted.map((file) => file.path)));
     assert.equal(skipped.length, 1);
     assert.equal(skipped[0].reason, 'a file and a folder have the same name');
@@ -192,4 +192,54 @@ test('a zip name that is not UTF-8 is read in the zip code page', async () => {
   assert.equal(legacyEntryName(Buffer.from([0x63, 0x61, 0x66, 0x82, 0x2e, 0x74, 0x65, 0x78])), 'caf\u00e9.tex');
   assert.equal(legacyEntryName(Buffer.from('\u00dcbersicht.tex', 'utf8')), '\u00dcbersicht.tex'); // unmarked UTF-8 stays UTF-8
   assert.equal(legacyEntryName(Buffer.from([0x63, 0xe9])), 'c\u00e9'); // can be Latin-1: read as Latin-1
+});
+
+const bigEps = (megabytes) => `%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: 0 0 10 10\n${'%'.repeat(megabytes * 1024 * 1024)}\nshowpage\n`;
+
+test('a figure over the old 10 MB limit is kept', async () => {
+  const zip = await makeZip({ 'main.tex': doc(), 'figs/fig15.eps': bigEps(11) });
+  const { accepted, skipped, cleanup } = await selectProjectFiles(readZipEntries(zip));
+  assert.deepEqual(skipped, []);
+  const figure = accepted.find((f) => f.path === 'figs/fig15.eps');
+  assert.ok(figure.size > 11 * 1024 * 1024);
+  assert.ok(figure.buffer, 'under the memory threshold it is held in memory');
+  await cleanup();
+});
+
+test('a large figure is unpacked to disk, not held in memory, from a zip buffer or a zip file', async () => {
+  const zip = await makeZip({ 'main.tex': doc(), 'figs/fig15.eps': bigEps(2), 'figs/stored.eps': bigEps(1) });
+  const zipFile = path.join(process.env.DATA_DIR, 'big.zip');
+  fs.writeFileSync(zipFile, zip);
+  for (const source of [zip, { filePath: zipFile }]) {
+    const { accepted, skipped, cleanup } = await selectProjectFiles(readZipEntries(source), { memoryBytes: 512 * 1024 });
+    assert.deepEqual(skipped, []);
+    const figure = accepted.find((f) => f.path === 'figs/fig15.eps');
+    assert.equal(figure.buffer, undefined);
+    assert.equal(fs.statSync(figure.source).size, figure.size);
+    assert.equal(fs.readFileSync(figure.source).subarray(0, 10).toString(), '%!PS-Adobe');
+    assert.ok(accepted.find((f) => f.path === 'main.tex').buffer, 'text stays in memory');
+    await cleanup();
+    assert.equal(fs.existsSync(figure.source), false, 'the unpacked copy is removed');
+  }
+});
+
+test('a large figure with the wrong content is reported, and its temporary copy removed', async () => {
+  const zip = await makeZip({ 'main.tex': doc(), 'figs/fake.eps': Buffer.alloc(2 * 1024 * 1024, 1) });
+  const { accepted, skipped, cleanup } = await selectProjectFiles(readZipEntries(zip), { memoryBytes: 1024 });
+  assert.deepEqual(accepted.map((f) => f.path), ['main.tex']);
+  assert.equal(skipped[0].kind, 'other');
+  assert.match(skipped[0].reason, /do not match/);
+  await cleanup();
+});
+
+test('a zip file that lies about a large entry stops at the declared size', async () => {
+  const zip = await makeZip({ 'main.tex': doc(), 'figs/fig.eps': bigEps(2) });
+  // Declare 1000 bytes for the figure in the central directory.
+  for (let p = zip.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02])); p !== -1; p = zip.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]), p + 4)) {
+    if (zip.subarray(p + 46, p + 46 + 12).toString() === 'figs/fig.eps') zip.writeUInt32LE(1000, p + 24);
+  }
+  const { accepted, skipped, cleanup } = await selectProjectFiles(readZipEntries(zip), { memoryBytes: 100 });
+  assert.deepEqual(accepted.map((f) => f.path), ['main.tex']);
+  assert.match(skipped[0].reason, /damaged/);
+  await cleanup();
 });

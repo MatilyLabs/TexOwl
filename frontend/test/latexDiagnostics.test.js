@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { scanLatexDiagnostics } from '../src/components/Editor/extensions/latexDiagnostics.js';
+import { isGeneratedFile, scanLatexDiagnostics } from '../src/components/Editor/extensions/latexDiagnostics.js';
 
 test('flags the opening brace of an unclosed subsection argument', () => {
   const source = String.raw`\section{Methodology}\label{sec:methodology}
@@ -170,3 +170,50 @@ test('literal commands inside comments and verbatim are not read', () => {
   assert.deepEqual(messages('\\begin{lstlisting}\n\\url{%\n\\mintinline{c}{\n\\end{lstlisting}\n{ok}'), []);
   assert.deepEqual(messages(String.raw`\verb+a{%}+ \verb!}! \verb*|{| \lstinline[language=C]|a{%| {ok}`), []);
 });
+
+test('a literal-argument command that is being defined or named is not a use', () => {
+  const clean = [
+    String.raw`\providecommand{\path}[1]{#1}`,
+    String.raw`\providecommand{\url}[1]{\texttt{#1}}`,
+    String.raw`\newcommand\path[1]{#1}`,
+    String.raw`\newcommand*{\path}[1]{#1}`,
+    String.raw`\renewcommand{\url}{\relax}`,
+    String.raw`\DeclareRobustCommand\path[1]{#1}`,
+    String.raw`\NewDocumentCommand{\path}{m}{#1}`,
+    String.raw`\def\path#1{#1}`,
+    String.raw`\let\oldurl\url`,
+    String.raw`\let\oldpath=\path`,
+    String.raw`\let\path\relax`,
+    String.raw`\DeclareUrlCommand\path{\urlstyle{rm}}`,
+    String.raw`\expandafter\url\csname x\endcsname`,
+    String.raw`\providecommand{\path }[1]{#1}`,
+    '\\providecommand{\\path}\n[1]{#1}',
+  ];
+  for (const source of clean) assert.deepEqual(messages(source), [], source);
+  // The bibliography file line from the bug report, with its neighbours.
+  assert.deepEqual(messages('\\providecommand{\\url}[1]{\\texttt{#1}}\n\\providecommand{\\path}[1]{#1}\n\\begin{thebibliography}{1}\n\\end{thebibliography}\n'), []);
+});
+
+test('a real use of a literal-argument command is still literal', () => {
+  assert.deepEqual(messages(String.raw`See \url{http://a.b/c_d%20e} and \path{C:\dir\{x} here`), []);
+  assert.deepEqual(messages(String.raw`\newcommand{\site}{\url{http://a.b/c%d}}`), []);
+  assert.deepEqual(messages(String.raw`\path|a{b|`), []);
+});
+
+test('a genuine unclosed brace after a definition is still reported', () => {
+  const found = messages(String.raw`\providecommand{\path}[1]{#1}
+\section{Open`);
+  assert.equal(found.length, 1);
+  assert.match(found[0], /Unclosed opening brace/);
+  assert.equal(messages(String.raw`\newcommand\path[1]{#1`).length, 1);
+});
+
+test('generated files are recognised by name', () => {
+  for (const name of ['main.bbl', 'a/b/main.aux', 'x.toc', 'x.lof', 'x.lot', 'x.out', 'x.bcf', 'x.run.xml', 'x.ind', 'x.gls', 'x.nav', 'x.snm', 'x.vrb', 'x.synctex', 'MAIN.BBL']) {
+    assert.equal(isGeneratedFile(name), true, name);
+  }
+  for (const name of ['main.tex', 'refs.bib', 'sty.sty', 'bbl.tex', 'notes', '', undefined]) {
+    assert.equal(isGeneratedFile(name), false, String(name));
+  }
+});
+
