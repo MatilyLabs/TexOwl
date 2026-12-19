@@ -41,6 +41,12 @@
       "minimumSystemVersion": "11.0",
       "signingIdentity": "-",
       "hardenedRuntime": false,
+      "files": {
+        "Resources/filetype-tex.icns": "icons/filetypes/tex.icns",
+        "Resources/filetype-bib.icns": "icons/filetypes/bib.icns",
+        "Resources/filetype-sty.icns": "icons/filetypes/sty.icns",
+        "Resources/filetype-cls.icns": "icons/filetypes/cls.icns"
+      },
       "dmg": {
         "background": "installer/dmg-background.png",
         "windowSize": {
@@ -78,6 +84,36 @@
         "role": "Editor",
         "mimeType": "text/x-tex",
         "rank": "Default"
+      },
+      {
+        "ext": [
+          "bib"
+        ],
+        "name": "BibTeX bibliography",
+        "description": "BibTeX bibliography",
+        "role": "Editor",
+        "mimeType": "text/x-bibtex",
+        "rank": "Default"
+      },
+      {
+        "ext": [
+          "sty"
+        ],
+        "name": "LaTeX style file",
+        "description": "LaTeX style file",
+        "role": "Editor",
+        "mimeType": "text/x-tex",
+        "rank": "Alternate"
+      },
+      {
+        "ext": [
+          "cls"
+        ],
+        "name": "LaTeX class file",
+        "description": "LaTeX class file",
+        "role": "Editor",
+        "mimeType": "text/x-tex",
+        "rank": "Alternate"
       }
     ]
   }

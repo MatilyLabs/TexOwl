@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>LaTeX document</string>
+      <key>CFBundleTypeRole</key>
+      <string>Editor</string>
+      <key>LSHandlerRank</key>
+      <string>Default</string>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>tex</string>
+        <string>ltx</string>
+      </array>
+      <key>CFBundleTypeMIMETypes</key>
+      <array>
+        <string>text/x-tex</string>
+      </array>
+      <key>CFBundleTypeIconFile</key>
+      <string>filetype-tex.icns</string>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>BibTeX bibliography</string>
+      <key>CFBundleTypeRole</key>
+      <string>Editor</string>
+      <key>LSHandlerRank</key>
+      <string>Default</string>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>bib</string>
+      </array>
+      <key>CFBundleTypeMIMETypes</key>
+      <array>
+        <string>text/x-bibtex</string>
+      </array>
+      <key>CFBundleTypeIconFile</key>
+      <string>filetype-bib.icns</string>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>LaTeX style file</string>
+      <key>CFBundleTypeRole</key>
+      <string>Editor</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>sty</string>
+      </array>
+      <key>CFBundleTypeIconFile</key>
+      <string>filetype-sty.icns</string>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>LaTeX class file</string>
+      <key>CFBundleTypeRole</key>
+      <string>Editor</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>cls</string>
+      </array>
+      <key>CFBundleTypeIconFile</key>
+      <string>filetype-cls.icns</string>
+    </dict>
+  </array>
+</dict>
+</plist>

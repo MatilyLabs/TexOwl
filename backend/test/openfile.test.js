@@ -102,6 +102,31 @@ test('opening a .tex file makes its folder a project, edited in place', async ()
   assert.equal(copied.body.data.location, null);
   assert.equal(copied.body.file, 'draft.tex');
 
+  // A bibliography opens in the project of the document beside it.
+  const article = path.join(ROOT, 'Article');
+  write(path.join(article, 'main.tex'), '\\documentclass{article}\n\\begin{document}\n\\cite{knuth}\n\\bibliography{refs}\n\\end{document}\n');
+  write(path.join(article, 'refs.bib'), '@book{knuth, title = {The TeXbook}}\n');
+  const bib = await call('/projects/open-file', { method: 'POST', body: { path: path.join(article, 'refs.bib') } });
+  assert.equal(bib.status, 201, JSON.stringify(bib.body));
+  assert.equal(bib.body.file, 'refs.bib');
+  assert.equal(bib.body.data.main_file, 'main.tex');
+
+  // A style file with no document beside it opens, with no main document.
+  const style = path.join(ROOT, 'Styles', 'house.sty');
+  write(style, '\\ProvidesPackage{house}\n');
+  const sty = await call('/projects/open-file', { method: 'POST', body: { path: style } });
+  assert.equal(sty.status, 201, JSON.stringify(sty.body));
+  assert.equal(sty.body.file, 'house.sty');
+  assert.equal(sty.body.data.main_file, null);
+
+  // Only a document is copied into a project of its own.
+  const looseBib = path.join(ROOT, 'Papers', 'refs.bib');
+  write(looseBib, '@misc{x}\n');
+  const refusedBib = await call('/projects/open-file', { method: 'POST', body: { path: looseBib } });
+  assert.equal(refusedBib.status, 409);
+  assert.equal(refusedBib.body.code, undefined);
+  assert.equal((await call('/projects/open-file', { method: 'POST', body: { path: looseBib, mode: 'copy' } })).status, 400);
+
   // Removing the opened project keeps the user's folder.
   assert.ok([200, 204].includes((await call(`/projects/${project.id}`, { method: "DELETE" })).status));
   assert.ok(fs.existsSync(path.join(paper, 'chapters', 'intro.tex')));

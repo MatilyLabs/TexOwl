@@ -399,13 +399,17 @@ fn app_info(app: AppHandle) -> AppInfo {
 }
 
 /// LaTeX files the user opened with TexOwl (double-click, "Open with",
-/// dropped on the app icon) that the page has not picked up yet.
+/// dropped on the app icon) that the page has not picked up yet: documents
+/// (.tex, .ltx) and the bibliography, style and class files the installer
+/// registers (.bib, .sty, .cls), which open in their document's project.
 struct OpenedFiles(Mutex<Vec<String>>);
 
-fn is_tex_file(path: &Path) -> bool {
+const OPENED_EXTENSIONS: [&str; 5] = ["tex", "ltx", "bib", "sty", "cls"];
+
+fn is_latex_file(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
-        .map(|e| e.eq_ignore_ascii_case("tex") || e.eq_ignore_ascii_case("ltx"))
+        .map(|e| OPENED_EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)))
         .unwrap_or(false)
         && path.is_file()
 }
@@ -423,7 +427,7 @@ fn tex_file_args(args: Vec<String>, cwd: Option<&Path>) -> Vec<String> {
                 _ => path,
             }
         })
-        .filter(|path| is_tex_file(path))
+        .filter(|path| is_latex_file(path))
         .map(|path| plain_path(path).display().to_string())
         .collect()
 }
@@ -677,7 +681,7 @@ fn main() {
                 let files = urls
                     .iter()
                     .filter_map(|url| url.to_file_path().ok())
-                    .filter(|path| is_tex_file(path))
+                    .filter(|path| is_latex_file(path))
                     .map(|path| path.display().to_string())
                     .collect();
                 queue_opened_files(app, files);

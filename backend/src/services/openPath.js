@@ -1,5 +1,7 @@
 /**
- * Opening a .tex file from the computer ("Open with TexOwl", double-click).
+ * Opening a LaTeX file from the computer ("Open with TexOwl", double-click):
+ * a document (.tex, .ltx), or a bibliography, style or class file (.bib,
+ * .sty, .cls), which opens in the project of the document beside it.
  *
  * 1. The file is already part of a TexOwl project: open that project.
  * 2. Otherwise its folder becomes a project, edited in place (like the
@@ -25,6 +27,8 @@ import { detectMainFile, detectCompiler, importUpload } from './projectImport.js
 import { ensureProjectHistory, removeProjectHistory } from './historyService.js';
 
 export const OPENABLE = /\.(tex|ltx)$/i;
+// Other LaTeX files that open in their folder's project, not as a document.
+const OPENABLE_OTHER = /\.(bib|sty|cls)$/i;
 const MAX_SCANNED_TEX = 200;
 const MAX_TEX_BYTES = 1024 * 1024;
 
@@ -41,7 +45,7 @@ function validateFile(input) {
   const raw = typeof input === 'string' ? input.trim() : '';
   if (!raw || !path.isAbsolute(raw)) throw fail(400, 'Open a file by its full path.');
   const file = path.resolve(raw);
-  if (!OPENABLE.test(file)) throw fail(400, 'TexOwl opens LaTeX files (.tex).');
+  if (!OPENABLE.test(file) && !OPENABLE_OTHER.test(file)) throw fail(400, 'TexOwl opens LaTeX files (.tex, .bib, .sty, .cls).');
   let stat;
   try { stat = fs.statSync(file); } catch { throw fail(404, `${file} does not exist.`); }
   if (!stat.isFile()) throw fail(400, `${file} is not a file.`);
@@ -150,7 +154,8 @@ function chooseMainFile(folder, openedRel, files) {
       return { main: toPosix(path.relative(folder, target)), texFiles };
     }
   }
-  return { main: detectMainFile(texFiles) || openedRel, texFiles };
+  // A .bib, .sty or .cls file is never the document to compile.
+  return { main: detectMainFile(texFiles) || (OPENABLE.test(openedRel) ? openedRel : null), texFiles };
 }
 
 const isDocumentText = (text) => /\\documentclass/.test(text) && /\\begin\s*\{document\}/.test(text);
@@ -234,12 +239,17 @@ export async function openTexFile(input, { mode = 'auto' } = {}) {
   }
 
   if (mode === 'copy') {
-    const result = await importUpload({ fileName: path.basename(file), buffer: fs.readFileSync(file) });
+    if (!OPENABLE.test(file)) throw fail(400, 'Only a .tex document can be copied into a new project.');
+    const result = await importUpload({ fileName: path.basename(file), filePath: file });
     return { project: result.project, file: result.mainFile, opened: 'copy' };
   }
 
   const folder = projectFolderFor(file);
   const { reason, files } = inspectFolder(folder);
+  if (reason && !OPENABLE.test(file)) {
+    // Only a document can be copied into a project of its own.
+    throw fail(409, `TexOwl opens ${path.basename(file)} in the project of the document beside it, but will not open ${folder} as a project because ${REASONS[reason]}. Open the document's .tex file instead, or keep the document in a folder of its own.`);
+  }
   if (reason) {
     throw fail(409, `TexOwl will not open ${folder} as a project because ${REASONS[reason]}.`, {
       code: 'OPEN_AS_COPY', folder, reason,

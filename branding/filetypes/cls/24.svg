@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
+<title>LaTeX class file (24 px)</title>
+<path d="M5 1.5H16L20.5 6V21A1.5 1.5 0 0 1 19 22.5H5A1.5 1.5 0 0 1 3.5 21V3A1.5 1.5 0 0 1 5 1.5Z" fill="#FFFFFF" stroke="#C3CDCB" stroke-width="1" stroke-linejoin="round"/>
+<path d="M16 1.5V6H20.5Z" fill="#DFE6E4" stroke="#C3CDCB" stroke-width="1" stroke-linejoin="round"/>
+<rect x="5" y="7" width="14" height="9" rx="2" fill="#0C1B26"/>
+<rect x="7" y="8" width="2" height="1" fill="#EAF2F6"/><rect x="15" y="8" width="2" height="1" fill="#EAF2F6"/><rect x="7" y="9" width="1" height="1" fill="#EAF2F6"/><rect x="16" y="9" width="1" height="1" fill="#EAF2F6"/><rect x="7" y="10" width="1" height="1" fill="#EAF2F6"/><rect x="9" y="10" width="2" height="1" fill="#2FBFA0"/><rect x="13" y="10" width="2" height="1" fill="#2FBFA0"/><rect x="16" y="10" width="1" height="1" fill="#EAF2F6"/><rect x="6" y="11" width="2" height="1" fill="#EAF2F6"/><rect x="9" y="11" width="2" height="1" fill="#2FBFA0"/><rect x="13" y="11" width="2" height="1" fill="#2FBFA0"/><rect x="16" y="11" width="2" height="1" fill="#EAF2F6"/><rect x="7" y="12" width="1" height="1" fill="#EAF2F6"/><rect x="11" y="12" width="2" height="1" fill="#E3C57E"/><rect x="16" y="12" width="1" height="1" fill="#EAF2F6"/><rect x="7" y="13" width="1" height="1" fill="#EAF2F6"/><rect x="16" y="13" width="1" height="1" fill="#EAF2F6"/><rect x="7" y="14" width="2" height="1" fill="#EAF2F6"/><rect x="15" y="14" width="2" height="1" fill="#EAF2F6"/>
+<path d="M3 18H21V21A2 2 0 0 1 19 23H5A2 2 0 0 1 3 21Z" fill="#28404D"/>
+
+</svg>

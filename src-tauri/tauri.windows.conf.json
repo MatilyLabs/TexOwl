@@ -1,0 +1,34 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "resources": {
+      "icons/filetypes/tex.ico": "filetypes/tex.ico",
+      "icons/filetypes/bib.ico": "filetypes/bib.ico",
+      "icons/filetypes/sty.ico": "filetypes/sty.ico",
+      "icons/filetypes/cls.ico": "filetypes/cls.ico"
+    },
+    "fileAssociations": [
+      {
+        "ext": [
+          "tex",
+          "ltx"
+        ],
+        "name": "LaTeX document",
+        "description": "LaTeX document",
+        "role": "Editor",
+        "mimeType": "text/x-tex",
+        "rank": "Default"
+      },
+      {
+        "ext": [
+          "bib"
+        ],
+        "name": "TexOwl.bib",
+        "description": "BibTeX bibliography",
+        "role": "Editor",
+        "mimeType": "text/x-bibtex",
+        "rank": "Default"
+      }
+    ]
+  }
+}
