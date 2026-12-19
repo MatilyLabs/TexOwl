@@ -5,7 +5,8 @@ import React, {
 import * as pdfjsLib from 'pdfjs-dist';
 // Bundle the worker locally — a local-first app must work offline (no CDN)
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import { ZoomIn, ZoomOut, MoveHorizontal, Download } from 'lucide-react';
+import { ZoomIn, ZoomOut, MoveHorizontal, Download, Copy, Code2 } from 'lucide-react';
+import ContextMenu from '../Common/ContextMenu.jsx';
 
 import { destinationHeight, linkAreas } from './pdfLinks.js';
 import { findInTextRuns, wordAt } from '../Editor/syncTextMatch.js';
@@ -212,7 +213,7 @@ function SyncMarker({ mark, scale }) {
   return <div ref={ref} className="absolute pointer-events-none" style={style} />;
 }
 
-function PdfPage({ page, scale, dpr = 1, visible, highlight, onDoubleClickAt, onLink }) {
+function PdfPage({ page, scale, dpr = 1, visible, highlight, onDoubleClickAt, onContextMenuAt, onLink }) {
   const canvasRef = useRef(null);
   // Links on this page (table of contents, \ref, \cite, web addresses).
   const [links, setLinks] = useState([]);
@@ -299,11 +300,29 @@ function PdfPage({ page, scale, dpr = 1, visible, highlight, onDoubleClickAt, on
     onDoubleClickAt({ page: page.pageNumber, x, y, ...turnedPage(page) }, clicked);
   };
 
+  // Our own menu instead of the browser's (Copy link to highlight, Print and
+  // More tools do not make sense for a compiled preview).
+  const handleContextMenu = (e) => {
+    if (!onContextMenuAt) return;
+    e.preventDefault();
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = (e.clientX - rect.left) / scale;
+    const y = (e.clientY - rect.top) / scale;
+    onContextMenuAt({
+      pos: { page: page.pageNumber, x, y, ...turnedPage(page) },
+      clicked: clickedText(textLayerRef.current, e.clientX, e.clientY),
+      selection: window.getSelection()?.toString().trim() || '',
+      clientX: e.clientX,
+      clientY: e.clientY,
+    });
+  };
+
   return (
     <div
       className="relative mx-auto mb-6 shadow-xl bg-white"
       style={{ width: viewport.width, height: viewport.height, lineHeight: 0 }}
       onDoubleClick={handleDoubleClick}
+      onContextMenu={handleContextMenu}
       data-page={page.pageNumber}
     >
       {visible && <canvas ref={canvasRef} className="block" />}
@@ -582,6 +601,29 @@ const PdfViewer = forwardRef(function PdfViewer(
     onSyncEdit?.(pos, clicked);
   }, [onSyncEdit]);
 
+  const [menu, setMenu] = useState(null);
+  const copyText = async (text) => {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const area = document.createElement('textarea');
+      area.value = text;
+      document.body.appendChild(area);
+      area.select();
+      document.execCommand('copy');
+      area.remove();
+    }
+  };
+  const menuItems = menu ? [
+    { label: 'Copy', icon: <Copy size={14} />, shortcut: 'Ctrl+C', disabled: !menu.selection, onClick: () => copyText(menu.selection) },
+    { label: 'Go to code', icon: <Code2 size={14} />, shortcut: 'Double-click', disabled: !onSyncEdit, onClick: () => handleDoubleClickAt(menu.pos, menu.clicked) },
+    { divider: true },
+    { label: 'Zoom in', icon: <ZoomIn size={14} />, onClick: () => zoomBy(0.1) },
+    { label: 'Zoom out', icon: <ZoomOut size={14} />, onClick: () => zoomBy(-0.1) },
+    { label: 'Fit width', icon: <MoveHorizontal size={14} />, onClick: fitWidth },
+    ...(onDownload ? [{ divider: true }, { label: 'Download PDF…', icon: <Download size={14} />, onClick: onDownload }] : []),
+  ] : [];
+
   // ---- empty / first-compile states ----
   if (!everLoaded) {
     if (compiling) {
@@ -654,10 +696,14 @@ const PdfViewer = forwardRef(function PdfViewer(
               visible={visibleSet.has(page.pageNumber)}
               highlight={highlight?.page === page.pageNumber ? highlight : null}
               onDoubleClickAt={handleDoubleClickAt}
+              onContextMenuAt={setMenu}
               onLink={handleLink}
             />
           ))}
         </div>
+        {menu && (
+          <ContextMenu items={menuItems} pos={{ x: menu.clientX, y: menu.clientY }} onClose={() => setMenu(null)} />
+        )}
       </div>
     </div>
   );
