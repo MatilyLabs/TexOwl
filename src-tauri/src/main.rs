@@ -526,6 +526,131 @@ fn tex_default_state() -> &'static str {
     }
 }
 
+/// The file name a response offers: Content-Disposition's filename*, then
+/// filename, without any folder part.
+fn offered_file_name(headers: &str) -> Option<String> {
+    let line = headers
+        .lines()
+        .find(|line| line.to_ascii_lowercase().starts_with("content-disposition:"))?;
+    let param = |key: &str| -> Option<String> {
+        let lower = line.to_ascii_lowercase();
+        let start = lower.find(key)? + key.len();
+        let rest = line[start..].trim_start();
+        let value = match rest.strip_prefix('"') {
+            Some(quoted) => quoted.split('"').next()?,
+            None => rest.split(';').next()?.trim(),
+        };
+        Some(value.to_string())
+    };
+    let name = match param("filename*=") {
+        // filename*=UTF-8''percent-encoded
+        Some(encoded) => {
+            let encoded = encoded.rsplit("''").next().unwrap_or("").to_string();
+            let bytes = encoded.as_bytes();
+            let mut out = Vec::with_capacity(bytes.len());
+            let mut i = 0;
+            while i < bytes.len() {
+                let hex = (bytes[i] == b'%' && i + 2 < bytes.len())
+                    .then(|| std::str::from_utf8(&bytes[i + 1..i + 3]).ok())
+                    .flatten()
+                    .and_then(|pair| u8::from_str_radix(pair, 16).ok());
+                match hex {
+                    Some(byte) => {
+                        out.push(byte);
+                        i += 3;
+                    }
+                    None => {
+                        out.push(bytes[i]);
+                        i += 1;
+                    }
+                }
+            }
+            String::from_utf8_lossy(&out).into_owned()
+        }
+        None => param("filename=")?,
+    };
+    let name = name.rsplit(['/', '\\']).next().unwrap_or("").trim().to_string();
+    (!name.is_empty()).then_some(name)
+}
+
+/// Save a file of TexOwl's own backend where the user chooses: a native
+/// "Save as" dialog with the offered name, in the folder they pick. Returns
+/// the saved path, or None when they cancel. Only the local backend's /api
+/// addresses are accepted, so the page cannot use this to fetch anything else.
+#[tauri::command]
+async fn save_download(app: AppHandle, url: String) -> Result<Option<String>, String> {
+    let port = app.state::<BackendConfig>().port;
+    let path = match Url::parse(&url) {
+        Ok(full) if is_app_url(&full, port) && full.scheme().starts_with("http") => {
+            match full.query() {
+                Some(query) => format!("{}?{}", full.path(), query),
+                None => full.path().to_string(),
+            }
+        }
+        Ok(_) => return Err("not a TexOwl address".into()),
+        Err(_) => url.clone(),
+    };
+    if !path.starts_with("/api/") || path.contains(['\r', '\n', ' ']) {
+        return Err("not a TexOwl download".into());
+    }
+
+    let addr: SocketAddr = ([127, 0, 0, 1], port).into();
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).map_err(|e| e.to_string())?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(120)));
+    // HTTP/1.0: the answer comes unchunked and ends when the backend closes.
+    let request = format!("GET {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nX-TexOwl: 1\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).map_err(|e| e.to_string())?;
+
+    // Read up to the blank line that ends the headers; keep what follows.
+    let mut head = Vec::new();
+    let mut buffer = [0u8; 8192];
+    let body_start = loop {
+        let read = stream.read(&mut buffer).map_err(|e| e.to_string())?;
+        if read == 0 {
+            return Err("the backend closed the connection".into());
+        }
+        head.extend_from_slice(&buffer[..read]);
+        if let Some(at) = head.windows(4).position(|w| w == b"\r\n\r\n") {
+            break at + 4;
+        }
+        if head.len() > 64 * 1024 {
+            return Err("unexpected answer from the backend".into());
+        }
+    };
+    let headers = String::from_utf8_lossy(&head[..body_start]).into_owned();
+    let status_ok = headers.lines().next().is_some_and(|line| line.split(' ').nth(1) == Some("200"));
+    if !status_ok {
+        return Err("the file is not available".into());
+    }
+
+    let name = offered_file_name(&headers)
+        .or_else(|| path.split('?').next().and_then(|p| p.rsplit('/').next()).map(str::to_string))
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "download".into());
+
+    let mut dialog = app.dialog().file().set_file_name(&name);
+    if let Some(window) = app.get_webview_window("main") {
+        dialog = dialog.set_parent(&window);
+    }
+    if let Some(ext) = Path::new(&name).extension().and_then(|e| e.to_str()) {
+        dialog = dialog.add_filter(ext.to_uppercase(), &[ext]);
+    }
+    let Some(target) = dialog.blocking_save_file().and_then(|picked| picked.into_path().ok()) else {
+        return Ok(None);
+    };
+
+    let mut file = File::create(&target).map_err(|e| e.to_string())?;
+    let copied = file
+        .write_all(&head[body_start..])
+        .and_then(|_| std::io::copy(&mut stream, &mut file).map(|_| ()));
+    if let Err(error) = copied {
+        drop(file);
+        let _ = std::fs::remove_file(&target);
+        return Err(error.to_string());
+    }
+    Ok(Some(plain_path(target).display().to_string()))
+}
+
 /// Native "choose folder" dialog; None when the user cancels.
 #[tauri::command]
 async fn pick_folder(app: AppHandle, title: Option<String>, start: Option<String>) -> Option<String> {
@@ -635,6 +760,7 @@ fn main() {
             take_opened_files,
             open_default_apps_settings,
             tex_default_state,
+            save_download,
             check_update,
             install_update
         ])

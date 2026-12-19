@@ -199,10 +199,10 @@ export default function HistoryPanel({ projectId, onBeforeRestore, onRestored })
     setBusy(true);
     try {
       const response = await api.post(`/projects/${projectId}/history/backup`);
-      const destination = response.data.data.driver === 'r2' ? 'Cloudflare R2' : 'local object storage';
-      await dialog.alert({ title: 'Repository protected', message: `The latest Git bundle was backed up to ${destination}.` });
+      const destination = response.data.data.driver === 'r2' ? 'Cloudflare R2' : 'a backup folder on this computer';
+      await dialog.alert({ title: 'Backup saved', message: `A backup of this project's history was saved to ${destination}.` });
     } catch (error) {
-      await dialog.alert({ title: 'Backup failed', message: error.response?.data?.message || 'Check the R2 credentials and bucket configuration.', tone: 'danger' });
+      await dialog.alert({ title: 'Backup failed', message: error.response?.data?.message || 'The backup could not be saved. Try again.', tone: 'danger' });
     } finally {
       setBusy(false);
     }
@@ -238,7 +238,7 @@ export default function HistoryPanel({ projectId, onBeforeRestore, onRestored })
         </button>
         <div className="mt-3 flex items-center gap-2 rounded-lg border border-line bg-well/60 px-3 py-2 text-[11px] text-muted">
           <ShieldCheck size={14} className="text-accent" />
-          <span>{storeState?.objectStore?.driver === 'r2' ? 'Cloud backups use Cloudflare R2' : 'Cloud R2 is ready when configured'}</span>
+          <span>{storeState?.objectStore?.driver === 'r2' ? 'Cloud backups use Cloudflare R2' : 'Backups are kept on this computer'}</span>
         </div>
       </header>
 

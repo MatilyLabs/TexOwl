@@ -179,12 +179,12 @@ async function wordPlace(pages, result, words) {
 
 // The mark of a jump from the source: a thin frame around the word, or a
 // short caret where only a point is known. It fades out by itself.
-const MARK_MS = 1800;
+const MARK_MS = 7000;
 function SyncMarker({ mark, scale }) {
   const ref = useRef(null);
   useEffect(() => {
     const animation = ref.current?.animate?.(
-      [{ opacity: 1 }, { opacity: 1, offset: 0.5 }, { opacity: 0 }],
+      [{ opacity: 1 }, { opacity: 1, offset: 0.85 }, { opacity: 0 }],
       { duration: MARK_MS, easing: 'ease-out', fill: 'forwards' },
     );
     return () => animation?.cancel();

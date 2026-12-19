@@ -8,6 +8,63 @@
   Sleep 800
 !macroend
 
+; A third tick box on the last page: "Open LaTeX files with TexOwl".
+;
+; Ticked (the default): the file types stay registered to TexOwl as the
+; installer set them. Where the user once chose another app for .tex, Windows
+; keeps that choice and lets only the user change it, so the Default apps
+; page for TexOwl is opened for them.
+; Not ticked: .tex, .ltx and .bib go back to the app they had before; TexOwl
+; stays in "Open with".
+; The page is skipped in passive mode (updates), so nothing changes there.
+Var TexOwlDefaultBox
+
+!macro TEXOWL_GIVE_BACK EXT CLASS
+  ReadRegStr $R0 SHCTX "Software\Classes\.${EXT}" ""
+  ${If} $R0 == "${CLASS}"
+    ReadRegStr $R1 SHCTX "Software\Classes\.${EXT}" "${CLASS}_backup"
+    ${If} $R1 != ""
+    ${AndIf} $R1 != "${CLASS}"
+      WriteRegStr SHCTX "Software\Classes\.${EXT}" "" "$R1"
+    ${Else}
+      DeleteRegValue SHCTX "Software\Classes\.${EXT}" ""
+    ${EndIf}
+  ${EndIf}
+!macroend
+
+Function TexOwlFinishShow
+  ; The finish page is an nsDialogs page; its two own boxes sit at 90u and 110u.
+  ${NSD_CreateCheckbox} 120u 130u 195u 10u "Open LaTeX files (.tex, .bib) with TexOwl"
+  Pop $TexOwlDefaultBox
+  SetCtlColors $TexOwlDefaultBox "" "${MUI_BGCOLOR}"
+  ${NSD_Check} $TexOwlDefaultBox
+FunctionEnd
+
+Function TexOwlFinishLeave
+  Push $R0
+  Push $R1
+  ${NSD_GetState} $TexOwlDefaultBox $R0
+  ${If} $R0 == ${BST_CHECKED}
+    ReadRegStr $R1 HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.tex\UserChoice" "ProgId"
+    ${If} $R1 != ""
+    ${AndIf} $R1 != "LaTeX document"
+      ExecShell "open" "ms-settings:defaultapps?registeredAppUser=TexOwl"
+    ${EndIf}
+  ${Else}
+    !insertmacro TEXOWL_GIVE_BACK "tex" "LaTeX document"
+    !insertmacro TEXOWL_GIVE_BACK "ltx" "LaTeX document"
+    !insertmacro TEXOWL_GIVE_BACK "bib" "TexOwl.bib"
+    System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0x1000, p 0, p 0)'
+  ${EndIf}
+  Pop $R1
+  Pop $R0
+FunctionEnd
+
+!macro NSIS_HOOK_PREFINISHPAGE
+  !define MUI_PAGE_CUSTOMFUNCTION_SHOW TexOwlFinishShow
+  !define MUI_PAGE_CUSTOMFUNCTION_LEAVE TexOwlFinishLeave
+!macroend
+
 ; File types (installMode is currentUser, so SHCTX is HKCU):
 ;
 ; - .tex and .ltx (ProgID "LaTeX document") and .bib (ProgID "TexOwl.bib")

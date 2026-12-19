@@ -103,11 +103,19 @@ export function openExternal(url) {
 }
 
 /**
- * Save a file from the backend to the Downloads folder without leaving the
- * app. A link with `download` keeps the request in this window, so the
- * desktop app saves it itself; window.open would hand it to the browser.
+ * Save a file from the backend. In the desktop app this opens the system's
+ * "Save as" window, so the user chooses the folder and the name; it resolves
+ * to the saved path, or null when they cancel. In a browser it is a normal
+ * download (a link with `download`, which stays in this window).
  */
-export function downloadFile(url) {
+export async function downloadFile(url) {
+  if (isDesktop()) {
+    try {
+      return await invoke('save_download', { url });
+    } catch {
+      // Fall through to the plain download, which saves to Downloads.
+    }
+  }
   const link = document.createElement('a');
   link.href = url;
   link.download = '';
@@ -115,4 +123,5 @@ export function downloadFile(url) {
   document.body.appendChild(link);
   link.click();
   link.remove();
+  return null;
 }

@@ -31,7 +31,9 @@ const programmaticChange = Annotation.define();
 // Where a jump (PDF double-click, log entry) landed: the word, briefly
 // tinted in the accent colour, fading out. Cleared when another file's text
 // is loaded.
-const SYNC_FLASH_MS = 1600;
+// The mark of a jump stays long enough to find it after looking over from
+// the PDF, and goes at once when the user clicks or types in the code.
+const SYNC_FLASH_MS = 7000;
 const setSyncFlash = StateEffect.define(); // value: {from, to, turn}, or null to clear
 // Two classes with the same look but differently named animations, so that
 // hitting the same word again restarts the fade.
@@ -40,6 +42,7 @@ const syncFlashField = StateField.define({
   create: () => Decoration.none,
   update(marks, tr) {
     if (tr.docChanged && tr.annotation(programmaticChange)) return Decoration.none;
+    if (tr.isUserEvent('select') || tr.isUserEvent('input') || tr.isUserEvent('delete')) return Decoration.none;
     let next = marks.map(tr.changes);
     for (const effect of tr.effects) {
       if (!effect.is(setSyncFlash)) continue;
@@ -54,7 +57,8 @@ const syncFlashField = StateField.define({
 });
 const flashFrames = {
   '0%': { backgroundColor: 'rgb(var(--accent) / 0.45)' },
-  '30%': { backgroundColor: 'rgb(var(--accent) / 0.35)' },
+  '8%': { backgroundColor: 'rgb(var(--accent) / 0.35)' },
+  '85%': { backgroundColor: 'rgb(var(--accent) / 0.35)' },
   '100%': { backgroundColor: 'rgb(var(--accent) / 0)' },
 };
 const syncFlashTheme = EditorView.baseTheme({
