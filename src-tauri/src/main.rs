@@ -607,11 +607,30 @@ fn main() {
             let log_path = log_dir.join("backend.log");
             let downloads = app.path().download_dir().ok();
 
+            // The window opens maximized, which fills the screen down to the
+            // taskbar and no further. Its restored size must fit the usable
+            // area too: 1440 x 900 is taller than many laptop screens at
+            // 125% or 150% scaling, and the bottom then sat under the taskbar.
+            let (width, height) = app
+                .primary_monitor()
+                .ok()
+                .flatten()
+                .map(|monitor| {
+                    let scale = monitor.scale_factor();
+                    let area = monitor.work_area().size;
+                    // Leave room for the title bar and the window frame.
+                    let fit_w = area.width as f64 / scale - 40.0;
+                    let fit_h = area.height as f64 / scale - 70.0;
+                    (fit_w.clamp(960.0, 1440.0), fit_h.clamp(620.0, 900.0))
+                })
+                .unwrap_or((1440.0, 900.0));
+
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("TexOwl")
-                .inner_size(1440.0, 900.0)
+                .inner_size(width, height)
                 .min_inner_size(960.0, 620.0)
                 .center()
+                .maximized(true)
                 .disable_drag_drop_handler()
                 .on_navigation(move |url| {
                     if is_app_url(url, port) {
