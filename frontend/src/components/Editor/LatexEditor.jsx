@@ -42,7 +42,10 @@ const syncFlashField = StateField.define({
   create: () => Decoration.none,
   update(marks, tr) {
     if (tr.docChanged && tr.annotation(programmaticChange)) return Decoration.none;
-    if (tr.isUserEvent('select') || tr.isUserEvent('input') || tr.isUserEvent('delete')) return Decoration.none;
+    // A click or keystroke in the code removes the mark. The jump itself is
+    // a 'select' transaction too, but it carries the mark, so it is kept.
+    const setsMark = tr.effects.some((effect) => effect.is(setSyncFlash));
+    if (!setsMark && (tr.isUserEvent('select') || tr.isUserEvent('input') || tr.isUserEvent('delete'))) return Decoration.none;
     let next = marks.map(tr.changes);
     for (const effect of tr.effects) {
       if (!effect.is(setSyncFlash)) continue;

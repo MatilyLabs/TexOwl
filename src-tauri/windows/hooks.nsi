@@ -36,7 +36,9 @@ Function TexOwlFinishShow
   ; The finish page is an nsDialogs page; its two own boxes sit at 90u and 110u.
   ${NSD_CreateCheckbox} 120u 130u 195u 10u "Open LaTeX files (.tex, .bib) with TexOwl"
   Pop $TexOwlDefaultBox
-  SetCtlColors $TexOwlDefaultBox "" "${MUI_BGCOLOR}"
+  ; Literal colours: this file is read before the Modern UI defines
+  ; MUI_TEXTCOLOR and MUI_BGCOLOR (000000 and FFFFFF, as on its own boxes).
+  SetCtlColors $TexOwlDefaultBox "000000" "FFFFFF"
   ${NSD_Check} $TexOwlDefaultBox
 FunctionEnd
 
