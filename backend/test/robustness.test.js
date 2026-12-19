@@ -11,6 +11,7 @@ import { spawn } from 'node:child_process';
 import http from 'node:http';
 import path from 'node:path';
 import fs from 'node:fs';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 
@@ -178,6 +179,61 @@ test('an exported zip has a safe folder name and no Git data', async () => {
   assert.ok(!zip.includes('.git/config'), 'no Git data');
   assert.ok(!zip.includes('main.aux'), 'no build files');
   assert.ok(!/Th.{1,2}se\/draft/.test(zip), 'no slash from the project name in the folder name');
+});
+
+/** name -> contents of every file in a zip (stored or deflated). */
+const unzip = (zip) => {
+  const files = new Map();
+  let end = zip.length - 22;
+  while (end >= 0 && zip.readUInt32LE(end) !== 0x06054b50) end -= 1;
+  assert.ok(end >= 0, 'the download is a zip');
+  let p = zip.readUInt32LE(end + 16);
+  for (let n = zip.readUInt16LE(end + 10); n > 0; n -= 1) {
+    assert.equal(zip.readUInt32LE(p), 0x02014b50);
+    const method = zip.readUInt16LE(p + 10);
+    const compressedSize = zip.readUInt32LE(p + 20);
+    const nameLength = zip.readUInt16LE(p + 28);
+    const local = zip.readUInt32LE(p + 42);
+    const name = zip.subarray(p + 46, p + 46 + nameLength).toString('utf8');
+    p += 46 + nameLength + zip.readUInt16LE(p + 30) + zip.readUInt16LE(p + 32);
+    if (name.endsWith('/')) continue;
+    const start = local + 30 + zip.readUInt16LE(local + 26) + zip.readUInt16LE(local + 28);
+    const data = zip.subarray(start, start + compressedSize);
+    files.set(name, method === 8 ? zlib.inflateRawSync(data) : data);
+  }
+  return files;
+};
+
+test('the zip download is streamed and holds the project files, with their own names', async () => {
+  const project = await newProject('Résumé 2026');
+  const dir = projectDir(project.id);
+  const figure = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+  fs.mkdirSync(path.join(dir, 'chapitres'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'chapitres', 'introducción.tex'), 'Introducción.\n');
+  fs.mkdirSync(path.join(dir, '图'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '图', 'plot.png'), figure);
+  fs.writeFileSync(path.join(dir, 'main.log'), 'build');
+  fs.writeFileSync(path.join(dir, 'main.synctex.gz'), 'build');
+  fs.mkdirSync(path.join(dir, 'node_modules', 'x'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'node_modules', 'x', 'index.tex'), 'no');
+
+  const resp = await fetch(`${BASE}/projects/${project.id}/zip`);
+  assert.equal(resp.status, 200);
+  assert.equal(resp.headers.get('content-type'), 'application/zip');
+  assert.equal(resp.headers.get('content-disposition'),
+    'attachment; filename="Resume 2026.zip"; filename*=UTF-8\'\'R%C3%A9sum%C3%A9%202026.zip');
+  // Sent while it is built: no length known in advance.
+  assert.equal(resp.headers.get('content-length'), null);
+  assert.equal(resp.headers.get('transfer-encoding'), 'chunked');
+
+  const files = unzip(Buffer.from(await resp.arrayBuffer()));
+  const names = [...files.keys()];
+  assert.ok(names.every((name) => name.startsWith('Résumé 2026/')), names.join(', '));
+  assert.ok(files.has('Résumé 2026/main.tex'));
+  assert.equal(files.get('Résumé 2026/chapitres/introducción.tex').toString('utf8'), 'Introducción.\n');
+  assert.deepEqual(files.get('Résumé 2026/图/plot.png'), figure);
+  assert.ok(!names.some((name) => /main\.log$|synctex|node_modules/.test(name)), 'no build files or node_modules');
+  assert.equal(files.get('Résumé 2026/main.tex').toString('utf8'), fs.readFileSync(path.join(dir, 'main.tex'), 'utf8'));
 });
 
 test('the Stop button ends a compile that would loop forever', async () => {

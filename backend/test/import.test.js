@@ -7,12 +7,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import archiver from 'archiver';
 
 process.env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'texowl-import-unit-'));
 const {
-  readZipEntries, selectProjectFiles, detectMainFile, detectCompiler, parseGithubSource,
+  readZipEntries, selectProjectFiles, detectMainFile, detectCompiler, parseGithubSource, importUpload,
 } = await import('../src/services/projectImport.js');
+const { projectPath } = await import('../src/config/paths.js');
 
 export function makeZip(files, { store = false } = {}) {
   return new Promise((resolve, reject) => {
@@ -242,4 +244,139 @@ test('a zip file that lies about a large entry stops at the declared size', asyn
   assert.deepEqual(accepted.map((f) => f.path), ['main.tex']);
   assert.match(skipped[0].reason, /damaged/);
   await cleanup();
+});
+
+// ---------------------------------------------------------------------------
+// 1.0.4: memory use of large imports
+// ---------------------------------------------------------------------------
+
+/** A zip written byte by byte, so an entry can declare sizes no zip tool writes. */
+function rawZip(entries) {
+  const parts = [];
+  const directory = [];
+  let offset = 0;
+  for (const { name, method = 0, data, size } of entries) {
+    const nameBytes = Buffer.from(name, 'utf8');
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x800, 6);
+    local.writeUInt16LE(method, 8);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(size, 22);
+    local.writeUInt16LE(nameBytes.length, 26);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x800, 8);
+    central.writeUInt16LE(method, 10);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(size, 24);
+    central.writeUInt16LE(nameBytes.length, 28);
+    central.writeUInt32LE(offset, 42);
+    parts.push(local, nameBytes, data);
+    directory.push(central, nameBytes);
+    offset += 30 + nameBytes.length + data.length;
+  }
+  const cd = Buffer.concat(directory);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(cd.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...parts, cd, end]);
+}
+
+test('an entry whose compressed size cannot fit its size is refused before its data is read', async () => {
+  const padding = Buffer.alloc(4 * 1024 * 1024);
+  const crafted = [
+    // Stored: the data is the file, so 4 MB of it cannot be a 10-byte file.
+    { name: 'stored.tex', data: padding, size: 10 },
+    // Deflate: a valid stream for 10 bytes, then 4 MB an inflater would ignore.
+    { name: 'deflated.tex', method: 8, data: Buffer.concat([zlib.deflateRawSync(Buffer.from('0123456789')), padding]), size: 10 },
+  ];
+  const withMain = path.join(process.env.DATA_DIR, 'crafted-with-main.zip');
+  fs.writeFileSync(withMain, rawZip([{ name: 'main.tex', data: Buffer.from(doc()), size: Buffer.byteLength(doc()) }, ...crafted]));
+  const onlyCrafted = path.join(process.env.DATA_DIR, 'crafted.zip');
+  fs.writeFileSync(onlyCrafted, rawZip(crafted));
+
+  // The largest single read from a zip file: the crafted entries must not be read at all.
+  const realReadSync = fs.readSync;
+  let largest = 0;
+  fs.readSync = (fd, buffer, offset, length, position) => {
+    largest = Math.max(largest, length);
+    return realReadSync(fd, buffer, offset, length, position);
+  };
+  try {
+    const { accepted, skipped, cleanup } = await selectProjectFiles(readZipEntries({ filePath: withMain }));
+    await cleanup();
+    assert.deepEqual(accepted.map((f) => f.path), ['main.tex']);
+    assert.deepEqual(skipped.map((s) => s.path).sort(), ['deflated.tex', 'stored.tex']);
+    for (const item of skipped) assert.match(item.reason, /damaged/);
+
+    // With nothing else in the zip, the import fails cleanly with a clear message.
+    const failure = await importUpload({ fileName: 'crafted.zip', filePath: onlyCrafted }).then(() => null, (e) => e);
+    assert.ok(failure, 'the import must fail');
+    assert.equal(failure.status, 400);
+    assert.match(failure.message, /Nothing could be imported/);
+    assert.match(failure.message, /damaged \(stored\.tex\)/);
+  } finally {
+    fs.readSync = realReadSync;
+  }
+  assert.ok(largest < 1024 * 1024, `read ${largest} bytes at once`);
+
+  // A real entry, stored or deflated, still passes the check.
+  for (const store of [false, true]) {
+    const entries = readZipEntries(await makeZip({ 'main.tex': doc('y'.repeat(3000)) }, { store }));
+    assert.match(entries[0].read().toString(), /y{3000}/);
+  }
+});
+
+test('once the memory budget is used, small files are unpacked to disk and still imported whole', async () => {
+  const files = {};
+  for (let i = 1; i <= 6; i += 1) files[`chapters/c${i}.tex`] = `Chapter ${i}\n${'x'.repeat(20000)}\n`;
+  files['figs/a.png'] = PNG;
+  files['main.tex'] = doc(`\\input{chapters/c1}\n${'z'.repeat(15000)}`, '% !TEX program = lualatex\n');
+  const zip = await makeZip(files);
+  const expected = (name) => (Buffer.isBuffer(files[name]) ? files[name] : Buffer.from(files[name]));
+
+  const { accepted, skipped, cleanup } = await selectProjectFiles(readZipEntries(zip), { memoryBudget: 50000 });
+  try {
+    assert.deepEqual(skipped, []);
+    assert.deepEqual(accepted.map((f) => f.path).sort(), Object.keys(files).sort());
+    const inMemory = accepted.filter((f) => f.buffer);
+    const onDisk = accepted.filter((f) => f.source);
+    assert.ok(inMemory.length > 0 && onDisk.length > 0, 'some files in memory, the rest on disk');
+    assert.ok(inMemory.reduce((sum, f) => sum + f.size, 0) <= 50000, 'memory stays within the budget');
+    assert.ok(onDisk.some((f) => f.path === 'main.tex'), 'the main document is one of the files on disk');
+    for (const f of accepted) assert.deepEqual(f.buffer || fs.readFileSync(f.source), expected(f.path), f.path);
+    // The main document and its engine are found from the file on disk too.
+    assert.equal(detectMainFile(accepted), 'main.tex');
+    assert.equal(detectCompiler(accepted, 'main.tex'), 'lualatex');
+  } finally {
+    await cleanup();
+  }
+  for (const f of accepted.filter((file) => file.source)) assert.equal(fs.existsSync(f.source), false, 'temporary copies removed');
+
+  // The whole import, with the budget set through the environment.
+  const zipFile = path.join(process.env.DATA_DIR, 'budget.zip');
+  fs.writeFileSync(zipFile, zip);
+  process.env.TEXOWL_IMPORT_MEMORY_BYTES = '50000';
+  let result;
+  try {
+    result = await importUpload({ fileName: 'budget.zip', filePath: zipFile });
+  } finally {
+    delete process.env.TEXOWL_IMPORT_MEMORY_BYTES;
+  }
+  assert.equal(result.imported, Object.keys(files).length);
+  assert.equal(result.mainFile, 'main.tex');
+  assert.equal(result.compiler, 'lualatex');
+  for (const name of Object.keys(files)) {
+    assert.deepEqual(fs.readFileSync(path.join(projectPath(result.project.id), ...name.split('/'))), expected(name), name);
+  }
+  const tempDir = path.join(process.env.DATA_DIR, 'import-temp');
+  const leftovers = fs.existsSync(tempDir) ? fs.readdirSync(tempDir).filter((name) => name.startsWith('unpack-')) : [];
+  assert.deepEqual(leftovers, [], 'no temporary files left after the import');
 });

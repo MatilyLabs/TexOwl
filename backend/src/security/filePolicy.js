@@ -8,18 +8,19 @@ const envLimit = (name, fallback) => {
   return Number.isFinite(value) && value > 0 ? value : fallback;
 };
 
-// TexOwl on a desktop works on the user's own disk, so there is no practical
-// limit on the size of one figure or data file: a project (and an unpacked
-// archive) is capped as a whole instead, which still stops a damaged or
-// malicious archive from filling the disk. A hosted version sets lower values
+// TexOwl on a desktop works on the user's own disk, so the limits are
+// generous: a project (and an unpacked archive) is capped as a whole, which
+// still stops a damaged or malicious archive from filling the disk, and one
+// figure or font may be up to 1 GB. A hosted version sets lower values
 // through the TEXOWL_MAX_* variables below.
 const GB = 1024 * 1024 * 1024;
 const MAX_PROJECT_BYTES = envLimit('TEXOWL_MAX_PROJECT_BYTES', 4 * GB);
 
 export const FILE_LIMITS = Object.freeze({
   maxTextBytes: envLimit('TEXOWL_MAX_TEXT_BYTES', 2 * 1024 * 1024),
-  // One binary file (figure, PDF, font). By default only the project total limits it.
-  maxBinaryBytes: envLimit('TEXOWL_MAX_BINARY_BYTES', MAX_PROJECT_BYTES),
+  // One binary file (figure, PDF, font). Kept well below 2 GB, the most Node
+  // can read into one buffer, so no code path that reads a whole file fails.
+  maxBinaryBytes: envLimit('TEXOWL_MAX_BINARY_BYTES', GB),
   maxUploadFiles: envLimit('TEXOWL_MAX_UPLOAD_FILES', 20),
   // All files of one project; also the most an archive may unpack to.
   maxProjectBytes: MAX_PROJECT_BYTES,

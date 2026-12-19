@@ -34,25 +34,36 @@ function exportable(projectDir, relativePath) {
 }
 
 /**
- * Export a project as a ZIP buffer.
+ * A ZIP of the project as a stream, built while it is read: pipe it to the
+ * destination, listen for 'error', then call finalize(). A large project is
+ * never held in memory.
+ * @param {string} projectId
+ * @param {string} projectName - Used as the root folder name in the ZIP
+ * @returns {import('archiver').Archiver}
+ */
+export function createProjectZip(projectId, projectName = 'project') {
+  const projectDir = getProjectPath(projectId);
+  const archive = archiver('zip', { zlib: { level: 6 } });
+  archive.directory(projectDir, exportFolderName(projectName), (entry) => (
+    exportable(projectDir, entry.name) ? entry : false
+  ));
+  return archive;
+}
+
+/**
+ * Export a project as a ZIP buffer (for small projects and tests; downloads
+ * use createProjectZip).
  * @param {string} projectId
  * @param {string} projectName - Used as the root folder name in the ZIP
  * @returns {Promise<Buffer>} ZIP file as buffer
  */
 export async function exportProjectAsZip(projectId, projectName = 'project') {
-  const projectDir = getProjectPath(projectId);
-
   return new Promise((resolve, reject) => {
     const chunks = [];
-    const archive = archiver('zip', { zlib: { level: 9 } });
-
+    const archive = createProjectZip(projectId, projectName);
     archive.on('data', (chunk) => chunks.push(chunk));
     archive.on('end', () => resolve(Buffer.concat(chunks)));
     archive.on('error', reject);
-
-    archive.directory(projectDir, exportFolderName(projectName), (entry) => (
-      exportable(projectDir, entry.name) ? entry : false
-    ));
-    archive.finalize();
+    archive.finalize().catch(() => {}); // reported through 'error'
   });
 }

@@ -34,6 +34,14 @@ const MAX_ARCHIVE_ENTRIES = FILE_LIMITS.maxArchiveEntries;
 // A figure bigger than this is never held in memory: it is unpacked to a
 // temporary file, checked by its first bytes, and copied into the project.
 const IN_MEMORY_BYTES = 16 * 1024 * 1024;
+// Smaller files are held in memory until the project is made, up to this
+// much in all; the files after that are unpacked to temporary files too, so
+// an archive of many small files cannot fill the memory.
+// TEXOWL_IMPORT_MEMORY_BYTES changes it (read on each import).
+const importMemoryBudget = () => {
+  const value = Number.parseInt(process.env.TEXOWL_IMPORT_MEMORY_BYTES || '', 10);
+  return Number.isFinite(value) && value > 0 ? value : 256 * 1024 * 1024;
+};
 
 // Types a document may \input or \includegraphics that TexOwl does not keep:
 // worth telling the user about. Anything else (scripts, licences, CI files)
@@ -161,16 +169,28 @@ export function readZipEntries(source) {
       if (start + compressedSize > reader.size) throw fail(400, `The zip file is damaged (${name}).`);
       return start;
     };
+    // Checked before anything is read, so the compressed size of a crafted
+    // entry (say 10 bytes declared, 300 MB compressed) is never allocated.
+    // Stored data is the file itself; deflate adds at most a few bytes per
+    // block, so its output can never be much smaller than its input.
+    const sizesPossible = () => {
+      const possible = method === 0
+        ? compressedSize === size
+        : compressedSize <= size + Math.ceil(size / 1000) + 1024;
+      if (!possible) throw fail(400, `The zip file is damaged (${name}).`);
+    };
     // The whole file in memory: for text and small files.
     entry.read = () => {
+      sizesPossible();
       const data = reader.readAt(dataStart(), compressedSize);
-      const out = method === 0 ? Buffer.from(data) : zlib.inflateRawSync(data, { maxOutputLength: Math.max(1, size) });
+      const out = method === 0 ? data : zlib.inflateRawSync(data, { maxOutputLength: Math.max(1, size) });
       if (out.length !== size) throw fail(400, `The zip file is damaged (${name}).`);
       return out;
     };
     // The file unpacked to `destination` as a stream, for large files. It
     // stops at the size the zip declares, so a lying entry cannot grow.
     entry.extract = async (destination) => {
+      sizesPossible();
       const start = dataStart();
       let written = 0;
       const counter = new Transform({
@@ -206,22 +226,24 @@ function stripCommonFolder(files) {
  * A candidate is { path, size, read() } and may also have `diskPath` (a file
  * that stays where it is until the project is made) or `extract(destination)`
  * (unpacks it to a file). accepted: [{ path, size, buffer }] for files held in
- * memory, or [{ path, size, source }] for large figures, which stay on disk
- * (`source` is the file to copy). skipped: [{ path, reason, kind }] where kind
- * is 'size', 'type' or 'other' (and a size item also has bytes and limit).
+ * memory, or [{ path, size, source }] for files that stay on disk (`source` is
+ * the file to copy): large figures, and any file once `memoryBudget` bytes are
+ * held in memory. skipped: [{ path, reason, kind }] where kind is 'size',
+ * 'type' or 'other' (and a size item also has bytes and limit).
  * Call cleanup() when the project is made or the import fails.
  *
  * The files together may not exceed the project limit; the declared sizes are
  * added up before a file is read, so an archive that claims more than it may
  * hold is refused without unpacking it.
  */
-export async function selectProjectFiles(candidates, { memoryBytes = IN_MEMORY_BYTES } = {}) {
+export async function selectProjectFiles(candidates, { memoryBytes = IN_MEMORY_BYTES, memoryBudget = importMemoryBudget() } = {}) {
   const visible = stripCommonFolder(candidates.filter((f) => !QUIET_SKIP.test(f.path)));
   const accepted = [];
   const skipped = [];
   const seen = new Set();
   const folders = new Set(); // folders of the files kept so far
   let bytes = 0;
+  let held = 0; // bytes of the accepted files held in memory
   let otherFiles = 0;
   let spillDir = null;
   let spilled = 0;
@@ -267,8 +289,11 @@ export async function selectProjectFiles(candidates, { memoryBytes = IN_MEMORY_B
         throw fail(413, `This project is larger than ${formatLimit(FILE_LIMITS.maxProjectBytes)}, TexOwl's limit for one project.`);
       }
 
-      if (binary && file.size > memoryBytes && (file.diskPath || file.extract)) {
-        // A large figure: on disk, checked by its first bytes only.
+      const onDisk = Boolean(file.diskPath || file.extract)
+        && ((binary && file.size > memoryBytes) || held + file.size > memoryBudget);
+      if (onDisk) {
+        // A large figure, or any file once the memory budget is used: on
+        // disk, a figure checked by its first bytes only.
         let source = file.diskPath;
         try {
           if (!source) {
@@ -288,6 +313,7 @@ export async function selectProjectFiles(candidates, { memoryBytes = IN_MEMORY_B
         try { buffer = file.read(); } catch (e) { bytes -= file.size; skip(e.message); continue; }
         const contentError = validateFileBuffer(buffer, check.extension);
         if (contentError) { bytes -= file.size; skip(contentError); continue; }
+        held += buffer.length;
         accepted.push({ path: check.path, size: buffer.length, buffer });
       }
       seen.add(key);
@@ -302,10 +328,14 @@ export async function selectProjectFiles(candidates, { memoryBytes = IN_MEMORY_B
 
 const stripComments = (text) => text.replace(/(^|[^\\])%.*$/gm, '$1');
 
+// A selected file's text: held in memory, or read back from disk (a text
+// file is at most the text limit, a few MB).
+const textOf = (file) => (file.buffer || fs.readFileSync(file.source)).toString('utf8');
+
 /** The .tex file that is a whole document: prefer main.tex, then the shallowest. */
 export function detectMainFile(files) {
   const docs = files.filter((f) => /\.tex$/i.test(f.path)).map((f) => {
-    const text = stripComments(f.buffer.toString('utf8'));
+    const text = stripComments(textOf(f));
     return { path: f.path, isDocument: /\\documentclass/.test(text) && /\\begin\s*\{document\}/.test(text) };
   });
   const rank = (f) => [
@@ -357,7 +387,7 @@ export function chooseMainFile(root) {
 export function detectCompiler(files, mainFile) {
   const main = files.find((f) => f.path === mainFile);
   if (!main) return 'pdflatex';
-  const text = main.buffer.toString('utf8');
+  const text = textOf(main);
   const magic = text.match(/^\s*%\s*!\s*TEX\s+(?:TS-)?program\s*=\s*(\w+)/im);
   if (magic && COMPILERS.includes(magic[1].toLowerCase())) return magic[1].toLowerCase();
   const body = stripComments(text);

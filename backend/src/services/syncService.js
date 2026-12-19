@@ -236,11 +236,27 @@ function resolveFolder(project, state, root) {
 // ---------------------------------------------------------------------------
 // File helpers
 
-function atomicWrite(dest, buffer) {
+// Written or copied under a temporary name first, so a half-written file
+// never takes the real name; the temporary file is removed if that fails.
+function replaceThrough(dest, writePartial) {
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   const partial = `${dest}.texowl-partial`;
-  fs.writeFileSync(partial, buffer);
-  fs.renameSync(partial, dest);
+  try {
+    writePartial(partial);
+    fs.renameSync(partial, dest);
+  } catch (error) {
+    try { fs.rmSync(partial, { force: true }); } catch { /* keep the original error */ }
+    throw error;
+  }
+}
+
+function atomicWrite(dest, buffer) {
+  replaceThrough(dest, (partial) => fs.writeFileSync(partial, buffer));
+}
+
+/** A file copied on disk, never read into memory. */
+function atomicCopy(source, dest) {
+  replaceThrough(dest, (partial) => fs.copyFileSync(source, partial));
 }
 
 /** Move a folder file aside before TexOwl replaces or removes it. */
@@ -253,7 +269,27 @@ function stashFolderFile(folder, rel) {
   fs.renameSync(from, to);
 }
 
-const sha1 = (buffer) => crypto.createHash('sha1').update(buffer).digest('hex');
+const HASH_WHOLE_BYTES = 64 * 1024 * 1024;
+const HASH_CHUNK_BYTES = 1024 * 1024;
+
+/** SHA-1 of a file. A large one is read in pieces, never held whole. */
+function sha1File(file, size) {
+  if (size <= HASH_WHOLE_BYTES) return crypto.createHash('sha1').update(fs.readFileSync(file)).digest('hex');
+  const hash = crypto.createHash('sha1');
+  const chunk = Buffer.alloc(HASH_CHUNK_BYTES);
+  const fd = fs.openSync(file, 'r');
+  try {
+    for (let position = 0; ;) {
+      const n = fs.readSync(fd, chunk, 0, chunk.length, position);
+      if (n === 0) break;
+      hash.update(chunk.subarray(0, n));
+      position += n;
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest('hex');
+}
 
 /** Project-style files below dir: relPath -> {abs, size, mtimeMs}. Skips links. */
 function scan(dir, { skip = new Set() } = {}) {
@@ -282,7 +318,7 @@ const hashCache = new Map(); // abs -> {size, mtimeMs, hash}
 function hashOf(entry) {
   const cached = hashCache.get(entry.abs);
   if (cached && cached.size === entry.size && cached.mtimeMs === entry.mtimeMs) return cached.hash;
-  const hash = sha1(fs.readFileSync(entry.abs));
+  const hash = sha1File(entry.abs, entry.size);
   hashCache.set(entry.abs, { size: entry.size, mtimeMs: entry.mtimeMs, hash });
   return hash;
 }
@@ -387,10 +423,12 @@ async function syncCore(projectId, { dryRun = false } = {}) {
       for (const rel of writes) {
         const s = source.get(rel);
         const dest = path.join(folder, ...rel.split('/'));
-        const buffer = fs.readFileSync(s.abs);
-        atomicWrite(dest, buffer);
+        // Hashed before the copy: if the file changes in between, the next
+        // sync sees the difference and copies it again.
+        const hash = hashOf(s);
+        atomicCopy(s.abs, dest);
         const st = fs.statSync(dest);
-        manifest[rel] = { hash: sha1(buffer), size: st.size, mtimeMs: Math.floor(st.mtimeMs) };
+        manifest[rel] = { hash, size: st.size, mtimeMs: Math.floor(st.mtimeMs) };
       }
       for (const rel of deletes) {
         fs.rmSync(path.join(folder, ...rel.split('/')), { force: true });
@@ -418,7 +456,7 @@ async function syncCore(projectId, { dryRun = false } = {}) {
           const src = fs.statSync(built);
           let current = null;
           try { current = fs.statSync(dest); } catch { /* none yet */ }
-          if (!current || current.size !== src.size || current.mtimeMs < src.mtimeMs) atomicWrite(dest, fs.readFileSync(built));
+          if (!current || current.size !== src.size || current.mtimeMs < src.mtimeMs) atomicCopy(built, dest);
           newOutputs.push(pdfName);
         }
       }
@@ -551,8 +589,7 @@ export function resolveChanges(projectId, paths, action) {
         });
         if (capacity) { skipped.push({ path: rel, reason: capacity }); continue; }
         fs.mkdirSync(path.dirname(inProject), { recursive: true });
-        fs.copyFileSync(inFolder, `${inProject}.texowl-partial`);
-        fs.renameSync(`${inProject}.texowl-partial`, inProject);
+        atomicCopy(inFolder, inProject);
         if (!exists) {
           db.prepare('INSERT INTO files (id, project_id, path, type, size_bytes) VALUES (?, ?, ?, ?, ?)')
             .run(crypto.randomUUID(), projectId, rel, 'file', incomingBytes);
@@ -560,7 +597,7 @@ export function resolveChanges(projectId, paths, action) {
       } else if (action === 'keep') {
         // The folder's version is moved to .texowl/replaced/, never deleted
         stashFolderFile(state.folder, rel);
-        if (fs.existsSync(inProject)) atomicWrite(inFolder, fs.readFileSync(inProject));
+        if (fs.existsSync(inProject)) atomicCopy(inProject, inFolder);
         // Forget the folder version so the next sync treats the files as equal
       }
       const s = loadState(projectId);

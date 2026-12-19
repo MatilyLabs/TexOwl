@@ -669,6 +669,9 @@ fn save_download_blocking(app: AppHandle, url: String) -> Result<Option<String>,
         let (key, value) = line.split_once(':')?;
         key.trim().eq_ignore_ascii_case("content-length").then(|| value.trim().parse().ok()).flatten()
     });
+    let is_zip = headers
+        .lines()
+        .any(|line| line.to_ascii_lowercase().replace(' ', "") == "content-type:application/zip");
     let _ = stream.set_read_timeout(Some(Duration::from_secs(300)));
 
     let name = offered_file_name(&headers)
@@ -706,6 +709,11 @@ fn save_download_blocking(app: AppHandle, url: String) -> Result<Option<String>,
         (Ok(n), Some(expected)) if n != expected => {
             Err("The download stopped before the whole file arrived. Try again.".to_string())
         }
+        // A project zip is streamed without a length: it is whole only if
+        // its closing directory record arrived.
+        (Ok(_), None) if is_zip && !zip_is_complete(&partial) => {
+            Err("The download stopped before the whole file arrived. Try again.".to_string())
+        }
         (Ok(_), _) => Ok(()),
         (Err(e), _) => Err(format!("The download stopped before the whole file arrived. Try again.\n\n({e})")),
     };
@@ -721,6 +729,23 @@ fn save_download_blocking(app: AppHandle, url: String) -> Result<Option<String>,
         ));
     }
     Ok(Some(plain_path(target).display().to_string()))
+}
+
+/// Does the file end with a zip's end-of-central-directory record? It sits in
+/// the last 22 bytes plus at most a 64 KB comment.
+fn zip_is_complete(path: &Path) -> bool {
+    use std::io::{Seek, SeekFrom};
+    let Ok(mut file) = File::open(path) else { return false };
+    let Ok(len) = file.metadata().map(|m| m.len()) else { return false };
+    let tail_len = len.min(22 + 65_535);
+    if tail_len < 22 || file.seek(SeekFrom::Start(len - tail_len)).is_err() {
+        return false;
+    }
+    let mut tail = Vec::with_capacity(tail_len as usize);
+    if file.read_to_end(&mut tail).is_err() {
+        return false;
+    }
+    tail.windows(4).rposition(|w| w == b"PK\x05\x06").is_some_and(|at| at + 22 <= tail.len())
 }
 
 /// Native "choose folder" dialog; None when the user cancels.
@@ -974,6 +999,22 @@ mod tests {
             name(r#"Content-Disposition: attachment; filename="notes filename*=UTF-8''draft.zip""#).as_deref(),
             Some("notes filename_=UTF-8''draft.zip")
         );
+    }
+
+    #[test]
+    fn a_cut_short_zip_is_not_complete() {
+        let dir = std::env::temp_dir().join(format!("texowl-zip-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let whole = dir.join("whole.zip");
+        let mut bytes = b"PK\x03\x04 some entry data".to_vec();
+        bytes.extend_from_slice(b"PK\x05\x06");
+        bytes.extend_from_slice(&[0u8; 18]);
+        std::fs::write(&whole, &bytes).unwrap();
+        assert!(super::zip_is_complete(&whole));
+        let cut = dir.join("cut.zip");
+        std::fs::write(&cut, &bytes[..bytes.len() - 10]).unwrap();
+        assert!(!super::zip_is_complete(&cut));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

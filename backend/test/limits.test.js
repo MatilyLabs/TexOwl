@@ -38,6 +38,24 @@ test('the limits come from the environment', () => {
   assert.equal(formatLimit(100000), '97 KB');
 });
 
+test('without the variables, one binary file may be 1 GB and a project 4 GB', async () => {
+  const saved = { ...process.env };
+  delete process.env.TEXOWL_MAX_PROJECT_BYTES;
+  delete process.env.TEXOWL_MAX_BINARY_BYTES;
+  try {
+    // A second copy of the module, which reads the environment as it is now.
+    const defaults = await import('../src/security/filePolicy.js?defaults');
+    // Below 2 GB: Node cannot read a bigger file into one buffer.
+    assert.equal(defaults.FILE_LIMITS.maxBinaryBytes, 1024 * 1024 * 1024);
+    assert.equal(defaults.FILE_LIMITS.maxProjectBytes, 4 * 1024 * 1024 * 1024);
+    assert.equal(defaults.formatLimit(defaults.FILE_LIMITS.maxBinaryBytes), '1 GB');
+    assert.equal(defaults.formatLimit(defaults.FILE_LIMITS.maxProjectBytes), '4 GB');
+  } finally {
+    process.env.TEXOWL_MAX_PROJECT_BYTES = saved.TEXOWL_MAX_PROJECT_BYTES;
+    process.env.TEXOWL_MAX_BINARY_BYTES = saved.TEXOWL_MAX_BINARY_BYTES;
+  }
+});
+
 test('a figure over the per-file limit is left out and says so', async () => {
   const zip = await makeZip({ 'main.tex': doc, 'figs/big.eps': eps(150000), 'figs/small.eps': eps(5000) });
   const { accepted, skipped } = await selectProjectFiles(readZipEntries(zip));

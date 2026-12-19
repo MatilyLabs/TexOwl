@@ -4,7 +4,7 @@ import { v4 as uuidv4 } from 'uuid';
 import fs from 'fs';
 import path from 'path';
 import { copyTemplate } from '../services/templateService.js';
-import { exportFolderName, exportProjectAsZip } from '../services/exportService.js';
+import { createProjectZip, exportFolderName } from '../services/exportService.js';
 import { getOutputPdfPath, cleanBuild, stopCompile } from '../services/compiler.js';
 import { scheduleProjectSync } from '../services/syncService.js';
 import { projectPath, resolveInProject, hasCustomLocation, registerProjectLocation } from '../config/paths.js';
@@ -384,16 +384,36 @@ router.post('/:id/duplicate', validateProject, async (req, res, next) => {
   }
 });
 
-// GET /api/projects/:id/zip - download project source as ZIP
-router.get('/:id/zip', validateProject, async (req, res, next) => {
+// GET /api/projects/:id/zip - download project source as ZIP, streamed as it
+// is built so a large project is never held in memory.
+router.get('/:id/zip', validateProject, (req, res, next) => {
+  let archive;
   try {
-    const zipBuffer = await exportProjectAsZip(req.project.id, req.project.name);
-    res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', attachment(req.project.name, '.zip'));
-    res.send(zipBuffer);
+    archive = createProjectZip(req.project.id, req.project.name);
   } catch (error) {
-    next(error);
+    return next(error);
   }
+  let failed = false;
+  archive.on('error', (error) => {
+    if (failed) return;
+    failed = true;
+    archive.unpipe(res);
+    // Once part of the zip has gone out, the status cannot change: cut the
+    // connection so the download fails instead of ending as a broken file.
+    if (res.headersSent) {
+      console.error('[zip export]', error.message);
+      res.destroy();
+    } else {
+      next(error);
+    }
+  });
+  // The user cancelled the download: stop reading the project.
+  res.on('close', () => { if (!res.writableFinished) archive.abort(); });
+  res.setHeader('Content-Type', 'application/zip');
+  res.setHeader('Content-Disposition', attachment(req.project.name, '.zip'));
+  archive.pipe(res);
+  // Failures arrive through the 'error' listener above.
+  archive.finalize().catch(() => {});
 });
 
 /**

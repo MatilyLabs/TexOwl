@@ -20,7 +20,7 @@ import db from '../db/database.js';
 import {
   dataDir, projectsDir, customProjectFolders, registerProjectLocation, isSafeProjectId,
 } from '../config/paths.js';
-import { FILE_LIMITS, isIgnoredBuildArtifact } from '../security/filePolicy.js';
+import { FILE_LIMITS, formatLimit, isIgnoredBuildArtifact } from '../security/filePolicy.js';
 import { getFileType } from '../utils/fileHelpers.js';
 import { detectCloudFolders } from './cloudFolders.js';
 import { detectMainFile, detectCompiler, importUpload } from './projectImport.js';
@@ -123,7 +123,7 @@ const REASONS = {
   root: 'it is the top of a drive',
   general: 'it holds more than one document',
   'contains-projects': 'it contains other TexOwl projects',
-  'too-big': `it has more than ${FILE_LIMITS.maxProjectFiles} files or ${Math.round(FILE_LIMITS.maxProjectBytes / 1024 / 1024)} MB`,
+  'too-big': `it has more than ${FILE_LIMITS.maxProjectFiles} files or ${formatLimit(FILE_LIMITS.maxProjectBytes)}`,
 };
 
 const readTex = (folder, rel) => {
