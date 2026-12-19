@@ -6,6 +6,7 @@ import { openSearchPanel, searchKeymap } from "@codemirror/search";
 import { useSettingsStore } from '../../store/settingsStore';
 import { duskNight, duskLight } from "./extensions/editorTheme.js";
 import { languageForFile } from "./extensions/latexLanguage.js";
+import { describeCursor } from '../Layout/cursorStore.js';
 
 // Language Intelligence imports
 import { bracketMatching } from "@codemirror/language";
@@ -97,7 +98,7 @@ function tabKey(view) {
 }
 
 const LatexEditor = forwardRef(({
-  value, onChange, onJumpToPdf, completionIndex, activeFile, loadKey,
+  value, onChange, onCursorChange, onJumpToPdf, completionIndex, activeFile, loadKey,
 }, ref) => {
   const { theme, fontSize, wordWrap } = useSettingsStore();
   const editorRef = useRef(null);
@@ -132,6 +133,11 @@ const LatexEditor = forwardRef(({
   useEffect(() => {
     onChangeRef.current = onChange;
   }, [onChange]);
+
+  // The cursor goes to the parent's store, not into React state here.
+  const onCursorChangeRef = useRef(onCursorChange);
+  onCursorChangeRef.current = onCursorChange;
+  const reportCursor = (state) => onCursorChangeRef.current?.(describeCursor(state));
 
   const runEditorCommand = useCallback(async (command) => {
     const view = viewRef.current;
@@ -316,6 +322,7 @@ const LatexEditor = forwardRef(({
       syncFlashField,
       syncFlashTheme,
       EditorView.updateListener.of((update) => {
+        if (update.selectionSet || update.docChanged) reportCursor(update.state);
         if (!update.docChanged || !onChangeRef.current) return;
         // Skip our own programmatic syncs — reporting them as edits would
         // schedule an autosave of freshly LOADED content (and worse,
@@ -354,8 +361,10 @@ const LatexEditor = forwardRef(({
     });
     viewRef.current = view;
     docPathRef.current = value !== undefined ? activeFileRef.current : null;
+    reportCursor(view.state);
     const fileStates = fileStatesRef.current;
     return () => {
+      onCursorChangeRef.current?.(null);
       view.destroy();
       viewRef.current = null;
       fileStates.clear();
@@ -405,6 +414,7 @@ const LatexEditor = forwardRef(({
         view.setState(EditorState.create({ doc: value, extensions: buildExtensions(filePath) }));
       }
       docPathRef.current = filePath;
+      reportCursor(view.state); // setState does not reach the update listener
       return;
     }
 
@@ -412,6 +422,7 @@ const LatexEditor = forwardRef(({
       // Same file, new text from disk (history restore, "load their version").
       // A fresh state: the old undo steps belong to text that is gone.
       view.setState(EditorState.create({ doc: value, extensions: buildExtensions(filePath) }));
+      reportCursor(view.state);
     }
     // loadKey: a load of another file whose text equals the current one must
     // still swap documents, or the two files would share one undo history.

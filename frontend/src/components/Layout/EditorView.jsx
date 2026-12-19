@@ -18,6 +18,8 @@ import { GITHUB_PUSH_EVENT } from '../../services/github.js';
 import { useSettingsStore } from '../../store/settingsStore.js';
 import { useDialog } from '../Common/DialogProvider.jsx';
 import HistoryPanel from '../History/HistoryPanel.jsx';
+import StatusBar from './StatusBar.jsx';
+import { createCursorStore } from './cursorStore.js';
 import { downloadFile } from '../../services/desktop.js';
 
 const IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp'];
@@ -93,6 +95,8 @@ export default function EditorView() {
   const [completionIndex, setCompletionIndex] = useState(null);
 
   const editorApiRef = useRef(null);
+  // The cursor position, read by the status bar only (see cursorStore.js).
+  const [cursorStore] = useState(createCursorStore);
   const pdfViewerRef = useRef(null);
   // The project's history generation, once the server has told it (null
   // until then: a save sent before carries none, so the server cannot take
@@ -112,6 +116,7 @@ export default function EditorView() {
   const activeFileRef = useRef(activeFile);
   useEffect(() => {
     activeFileRef.current = activeFile;
+    setUnsaved(trackerRef.current?.pendingText(activeFile) != null);
   }, [activeFile]);
 
   // Keep the open file's tab in view when there are more tabs than fit.
@@ -135,6 +140,8 @@ export default function EditorView() {
   // False when the server will never accept the text (too large...): it is
   // marked as not saved, and not sent again until it changes.
   const [saveRetrying, setSaveRetrying] = useState(true);
+  // The open file has text the disk does not have yet (for the status bar).
+  const [unsaved, setUnsaved] = useState(false);
   // The last compile ended with errors (shown in the toolbar when the PDF
   // pane, where the log is, is hidden).
   const [compileFailed, setCompileFailed] = useState(false);
@@ -722,11 +729,13 @@ export default function EditorView() {
     onStatus: ({ problem, retrying }) => {
       setSaveProblem(problem);
       setSaveRetrying(retrying !== false);
+      setUnsaved(trackerRef.current?.pendingText(activeFileRef.current) != null);
     },
     onSaved: ({ path, socket, generation }) => {
       if (socket && generation != null) historyGenerationRef.current = generation;
       if (path === activeFileRef.current) {
         setLastSaved(new Date().toISOString());
+        setUnsaved(trackerRef.current?.pendingText(path) != null);
         // An autosave (not Ctrl+S, not the save a compile starts with).
         if (socket) autoCompileRef.current?.();
       }
@@ -759,6 +768,7 @@ export default function EditorView() {
     // load-error placeholder) is never saved.
     if (!targetPath || contentPathRef.current !== targetPath) return;
     trackerRef.current?.edit(targetPath, newContent);
+    setUnsaved(true);
   };
 
   const compileSeq = useRef(0);
@@ -1111,7 +1121,8 @@ export default function EditorView() {
   }
 
   return (
-    <div className="absolute inset-0 flex flex-row bg-surface overflow-hidden">
+    <div className="absolute inset-0 flex flex-col bg-surface overflow-hidden">
+    <div className="flex flex-row flex-1 min-h-0 min-w-0">
 
       {/* 1. Overleaf Collapsible Icon Controller Sidebar */}
       {!focusMode && <div className="w-14 bg-rail flex flex-col items-center flex-shrink-0 z-20 border-r border-line">
@@ -1351,6 +1362,7 @@ export default function EditorView() {
                          value={content}
                          loadKey={loadKey}
                          onChange={handleContentChange}
+                         onCursorChange={cursorStore.set}
                          onJumpToPdf={jumpToPdf}
                          completionIndex={completionIndex}
                          activeFile={activeFile}
@@ -1387,6 +1399,24 @@ export default function EditorView() {
           />
         </div>
       </div>
+    </div>
+
+      <StatusBar
+        cursorStore={cursorStore}
+        showCursor={activeFile && getFileType(activeFile) === 'text' && !(fileLoadError && fileLoadError.path === activeFile)}
+        content={content}
+        showWords={Boolean(activeFile) && activeFile.toLowerCase().endsWith('.tex') && getFileType(activeFile) === 'text' && !fileLoadError}
+        unsaved={unsaved}
+        lastSaved={lastSaved}
+        saveProblem={saveProblem}
+        saveRetrying={saveRetrying}
+        compiling={compiling}
+        compileFailed={compileFailed}
+        compiled={compileCount > 0}
+        logs={logs}
+        compiler={project?.compiler}
+        onShowLog={workspaceMode === 'source' ? () => setWorkspaceMode('split') : undefined}
+      />
 
       {showProjectSettings && (
         <ProjectSettingsModal
