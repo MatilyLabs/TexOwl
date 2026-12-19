@@ -34,6 +34,9 @@ const queues = new Map();
 const checkpointTimers = new Map();
 const backupTimers = new Map();
 const generations = new Map();
+// Projects whose repository was checked in this run. The check costs three
+// Git calls, and it ran before every checkpoint and every history request.
+const prepared = new Set();
 
 // History is kept with Git. TexOwl works without it (no history then), so a
 // computer without Git can still create and edit projects.
@@ -159,6 +162,8 @@ async function ensureRepositoryInternal(projectId) {
   }
 
   const repoDir = repositoryPath(projectId);
+  if (prepared.has(projectId) && fs.existsSync(path.join(repoDir, 'HEAD'))) return repoDir;
+  prepared.delete(projectId);
   if (!fs.existsSync(path.join(repoDir, 'HEAD'))) {
     fs.mkdirSync(path.dirname(repoDir), { recursive: true });
     await execFileAsync(GIT, ['init', '--bare', repoDir], {
@@ -189,6 +194,7 @@ async function ensureRepositoryInternal(projectId) {
       skipEnsure: true,
     });
   }
+  prepared.add(projectId);
   return repoDir;
 }
 
@@ -741,6 +747,7 @@ export async function removeProjectHistory(projectId) {
   backupTimers.delete(projectId);
   generations.delete(projectId);
   await enqueue(projectId, async () => {
+    prepared.delete(projectId);
     fs.rmSync(repositoryPath(projectId), { recursive: true, force: true });
     fs.rmSync(publishRepositoryPath(projectId), { recursive: true, force: true });
     const store = getObjectStore();

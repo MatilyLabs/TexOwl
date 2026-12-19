@@ -49,9 +49,13 @@ process.on('unhandledRejection', (reason) => {
   console.error('[unhandled rejection]', reason instanceof Error ? reason.stack : reason);
 });
 
-async function start() {
-  // Migrate pre-history projects lazily but before accepting edits. A broken
-  // repository is isolated to that project and retried on its next request.
+// Give projects from before the history feature their history. This runs
+// after the server answers: it costs a few Git calls per project, which with
+// many projects delayed the app's start by seconds. Nothing depends on it
+// being finished, because every history operation prepares its own project
+// first. A broken repository is isolated to that project and retried on its
+// next request.
+async function prepareHistories() {
   const projects = db.prepare('SELECT id FROM projects').all();
   for (const project of projects) {
     try {
@@ -60,10 +64,14 @@ async function start() {
       console.error(`[history] Could not initialize ${project.id}:`, error.message);
     }
   }
+}
 
+async function start() {
   server.listen(PORT, HOST, () => {
     console.log(`Backend server listening on http://${HOST}:${PORT}`);
     console.log(`WebSocket auto-save active on ws://${HOST}:${PORT}/ws`);
+    // Leave the first page load alone, then work through the projects.
+    setTimeout(() => { prepareHistories(); }, 3000).unref();
   });
 }
 

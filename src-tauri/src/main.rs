@@ -266,7 +266,7 @@ fn wait_and_load(app: AppHandle, window: WebviewWindow, port: u16, log_path: Pat
                 show_startup_error(&window, "The TexOwl backend did not answer in time.", &log_path);
                 return;
             }
-            std::thread::sleep(Duration::from_millis(250));
+            std::thread::sleep(Duration::from_millis(60));
         }
     });
 }
