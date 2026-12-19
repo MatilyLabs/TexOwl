@@ -488,37 +488,46 @@ fn open_default_apps_settings() -> Result<(), String> {
 }
 
 /// Does a double-click on a .tex file open TexOwl? "default", "other" or
-/// "unknown" (not Windows, or the registry could not be read). Windows keeps
-/// the user's choice under UserChoice; without one, the extension's own
-/// class decides.
+/// "unknown" (not Windows, or no program opens .tex at all). Windows itself
+/// answers: the program its own lookup finds for .tex, whichever registry
+/// place the user's choice is kept in (newer Windows 11 no longer keeps
+/// UserChoice up to date).
 #[tauri::command]
 fn tex_default_state() -> &'static str {
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let query = |key: &str, value: &[&str]| -> Option<String> {
-            let output = std::process::Command::new("reg")
-                .arg("query")
-                .arg(key)
-                .args(value)
-                .creation_flags(CREATE_NO_WINDOW)
-                .output()
-                .ok()?;
-            output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+        #[link(name = "shlwapi")]
+        extern "system" {
+            fn AssocQueryStringW(
+                flags: u32,
+                what: u32,
+                assoc: *const u16,
+                extra: *const u16,
+                out: *mut u16,
+                out_len: *mut u32,
+            ) -> i32;
+        }
+        const ASSOCSTR_EXECUTABLE: u32 = 2;
+        let ext: Vec<u16> = ".tex".encode_utf16().chain(Some(0)).collect();
+        // Without a verb Windows finds no program; "open" is the double-click.
+        let verb: Vec<u16> = "open".encode_utf16().chain(Some(0)).collect();
+        let mut buffer = [0u16; 1024];
+        let mut len = buffer.len() as u32;
+        // SAFETY: all strings are NUL-terminated and the output buffer is as
+        // long as `len` says; the call writes at most that many units.
+        let result = unsafe {
+            AssocQueryStringW(0, ASSOCSTR_EXECUTABLE, ext.as_ptr(), verb.as_ptr(), buffer.as_mut_ptr(), &mut len)
         };
-        const OURS: &str = "LaTeX document";
-        if let Some(choice) = query(
-            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.tex\UserChoice",
-            &["/v", "ProgId"],
-        ) {
-            return if choice.contains(OURS) { "default" } else { "other" };
+        if result != 0 {
+            return "unknown";
         }
-        match query(r"HKCR\.tex", &["/ve"]) {
-            Some(class) if class.contains(OURS) => "default",
-            Some(_) => "other",
-            None => "unknown",
-        }
+        let end = buffer.iter().position(|&unit| unit == 0).unwrap_or(buffer.len());
+        let program = String::from_utf16_lossy(&buffer[..end]);
+        let ours = Path::new(&program)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("texowl.exe"));
+        if ours { "default" } else { "other" }
     }
     #[cfg(not(windows))]
     {
@@ -532,44 +541,65 @@ fn offered_file_name(headers: &str) -> Option<String> {
     let line = headers
         .lines()
         .find(|line| line.to_ascii_lowercase().starts_with("content-disposition:"))?;
-    let param = |key: &str| -> Option<String> {
-        let lower = line.to_ascii_lowercase();
-        let start = lower.find(key)? + key.len();
-        let rest = line[start..].trim_start();
-        let value = match rest.strip_prefix('"') {
-            Some(quoted) => quoted.split('"').next()?,
-            None => rest.split(';').next()?.trim(),
-        };
-        Some(value.to_string())
-    };
-    let name = match param("filename*=") {
+    let value = &line["content-disposition:".len()..];
+
+    // Split into parameters at the semicolons outside quotes, so a quoted
+    // name that contains "filename*=" or ";" is read as part of the name.
+    let mut params: Vec<(String, String)> = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    for ch in value.chars().chain(Some(';')) {
+        match ch {
+            '"' => {
+                quoted = !quoted;
+                current.push(ch);
+            }
+            ';' if !quoted => {
+                if let Some((key, val)) = current.split_once('=') {
+                    let val = val.trim();
+                    let val = val.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(val);
+                    params.push((key.trim().to_ascii_lowercase(), val.to_string()));
+                }
+                current.clear();
+            }
+            _ => current.push(ch),
+        }
+    }
+    let param = |key: &str| params.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone());
+
+    let name = match param("filename*") {
         // filename*=UTF-8''percent-encoded
         Some(encoded) => {
-            let encoded = encoded.rsplit("''").next().unwrap_or("").to_string();
+            let encoded = encoded.split_once("''").map(|(_, rest)| rest).unwrap_or(&encoded).to_string();
             let bytes = encoded.as_bytes();
             let mut out = Vec::with_capacity(bytes.len());
             let mut i = 0;
             while i < bytes.len() {
-                let hex = (bytes[i] == b'%' && i + 2 < bytes.len())
-                    .then(|| std::str::from_utf8(&bytes[i + 1..i + 3]).ok())
-                    .flatten()
-                    .and_then(|pair| u8::from_str_radix(pair, 16).ok());
-                match hex {
-                    Some(byte) => {
-                        out.push(byte);
-                        i += 3;
-                    }
-                    None => {
-                        out.push(bytes[i]);
-                        i += 1;
-                    }
+                let is_escape = bytes[i] == b'%'
+                    && bytes.get(i + 1).is_some_and(u8::is_ascii_hexdigit)
+                    && bytes.get(i + 2).is_some_and(u8::is_ascii_hexdigit);
+                if is_escape {
+                    let pair = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap_or("00");
+                    out.push(u8::from_str_radix(pair, 16).unwrap_or(b'_'));
+                    i += 3;
+                } else {
+                    out.push(bytes[i]);
+                    i += 1;
                 }
             }
             String::from_utf8_lossy(&out).into_owned()
         }
-        None => param("filename=")?,
+        None => param("filename")?,
     };
-    let name = name.rsplit(['/', '\\']).next().unwrap_or("").trim().to_string();
+    // No folder part, and no characters Windows does not allow in a name.
+    let name: String = name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .chars()
+        .map(|c| if c.is_control() || "<>:\"|?*".contains(c) { '_' } else { c })
+        .collect();
+    let name = name.trim().trim_end_matches('.').to_string();
     (!name.is_empty()).then_some(name)
 }
 
@@ -579,6 +609,13 @@ fn offered_file_name(headers: &str) -> Option<String> {
 /// addresses are accepted, so the page cannot use this to fetch anything else.
 #[tauri::command]
 async fn save_download(app: AppHandle, url: String) -> Result<Option<String>, String> {
+    // The socket and the dialog block; keep them off the app's async threads.
+    tauri::async_runtime::spawn_blocking(move || save_download_blocking(app, url))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+fn save_download_blocking(app: AppHandle, url: String) -> Result<Option<String>, String> {
     let port = app.state::<BackendConfig>().port;
     let path = match Url::parse(&url) {
         Ok(full) if is_app_url(&full, port) && full.scheme().starts_with("http") => {
@@ -595,8 +632,10 @@ async fn save_download(app: AppHandle, url: String) -> Result<Option<String>, St
     }
 
     let addr: SocketAddr = ([127, 0, 0, 1], port).into();
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5)).map_err(|e| e.to_string())?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(120)));
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(5))
+        .map_err(|_| "TexOwl's background service did not answer. Try again.".to_string())?;
+    // A large project may take a while before its first byte.
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(600)));
     // HTTP/1.0: the answer comes unchunked and ends when the backend closes.
     let request = format!("GET {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nX-TexOwl: 1\r\nConnection: close\r\n\r\n");
     stream.write_all(request.as_bytes()).map_err(|e| e.to_string())?;
@@ -618,10 +657,19 @@ async fn save_download(app: AppHandle, url: String) -> Result<Option<String>, St
         }
     };
     let headers = String::from_utf8_lossy(&head[..body_start]).into_owned();
-    let status_ok = headers.lines().next().is_some_and(|line| line.split(' ').nth(1) == Some("200"));
-    if !status_ok {
-        return Err("the file is not available".into());
+    let status = headers.lines().next().and_then(|line| line.split(' ').nth(1)).unwrap_or("");
+    match status {
+        "200" => {}
+        "404" => {
+            return Err("The file is not there. If it is the PDF, compile the document first.".into());
+        }
+        _ => return Err("The file could not be prepared for download. Try again.".into()),
     }
+    let expected_len: Option<u64> = headers.lines().find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        key.trim().eq_ignore_ascii_case("content-length").then(|| value.trim().parse().ok()).flatten()
+    });
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(300)));
 
     let name = offered_file_name(&headers)
         .or_else(|| path.split('?').next().and_then(|p| p.rsplit('/').next()).map(str::to_string))
@@ -639,14 +687,38 @@ async fn save_download(app: AppHandle, url: String) -> Result<Option<String>, St
         return Ok(None);
     };
 
-    let mut file = File::create(&target).map_err(|e| e.to_string())?;
+    // Write next to the target first, and replace the target only once the
+    // whole file has arrived: a failed or cut-short download never leaves a
+    // broken file, and never destroys the file the user chose to replace.
+    let mut partial_name = target.file_name().map(|n| n.to_os_string()).unwrap_or_default();
+    partial_name.push(".texowl-part");
+    let partial = target.with_file_name(partial_name);
+    let mut file = File::create(&partial).map_err(|e| {
+        format!("TexOwl could not write to that folder. Choose another one.\n\n({e})")
+    })?;
+    let rest = &head[body_start..];
     let copied = file
-        .write_all(&head[body_start..])
-        .and_then(|_| std::io::copy(&mut stream, &mut file).map(|_| ()));
-    if let Err(error) = copied {
-        drop(file);
-        let _ = std::fs::remove_file(&target);
-        return Err(error.to_string());
+        .write_all(rest)
+        .and_then(|_| std::io::copy(&mut stream, &mut file))
+        .and_then(|n| file.sync_all().map(|_| n + rest.len() as u64));
+    drop(file);
+    let complete = match (copied, expected_len) {
+        (Ok(n), Some(expected)) if n != expected => {
+            Err("The download stopped before the whole file arrived. Try again.".to_string())
+        }
+        (Ok(_), _) => Ok(()),
+        (Err(e), _) => Err(format!("The download stopped before the whole file arrived. Try again.\n\n({e})")),
+    };
+    if let Err(message) = complete {
+        let _ = std::fs::remove_file(&partial);
+        return Err(message);
+    }
+    if let Err(e) = std::fs::rename(&partial, &target) {
+        let _ = std::fs::remove_file(&partial);
+        return Err(format!(
+            "The file could not be saved as {}. If it is open in another program, close it there and try again.\n\n({e})",
+            target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+        ));
     }
     Ok(Some(plain_path(target).display().to_string()))
 }
@@ -777,7 +849,9 @@ fn main() {
             // taskbar and no further. Its restored size must fit the usable
             // area too: 1440 x 900 is taller than many laptop screens at
             // 125% or 150% scaling, and the bottom then sat under the taskbar.
-            let (width, height) = app
+            // The smallest size shrinks too on very small or highly scaled
+            // screens (1080p at 175% leaves about 617 points of height).
+            let (width, height, min_w, min_h) = app
                 .primary_monitor()
                 .ok()
                 .flatten()
@@ -785,16 +859,18 @@ fn main() {
                     let scale = monitor.scale_factor();
                     let area = monitor.work_area().size;
                     // Leave room for the title bar and the window frame.
-                    let fit_w = area.width as f64 / scale - 40.0;
-                    let fit_h = area.height as f64 / scale - 70.0;
-                    (fit_w.clamp(960.0, 1440.0), fit_h.clamp(620.0, 900.0))
+                    let fit_w = (area.width as f64 / scale - 40.0).max(480.0);
+                    let fit_h = (area.height as f64 / scale - 70.0).max(360.0);
+                    let min_w = fit_w.min(960.0);
+                    let min_h = fit_h.min(620.0);
+                    (fit_w.clamp(min_w, 1440.0), fit_h.clamp(min_h, 900.0), min_w, min_h)
                 })
-                .unwrap_or((1440.0, 900.0));
+                .unwrap_or((1440.0, 900.0, 960.0, 620.0));
 
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("TexOwl")
                 .inner_size(width, height)
-                .min_inner_size(960.0, 620.0)
+                .min_inner_size(min_w, min_h)
                 .center()
                 .maximized(true)
                 .disable_drag_drop_handler()
@@ -873,4 +949,37 @@ fn main() {
             }
             _ => {}
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::offered_file_name;
+
+    fn name(header: &str) -> Option<String> {
+        offered_file_name(&format!("HTTP/1.1 200 OK\r\n{header}\r\n\r\n"))
+    }
+
+    #[test]
+    fn reads_plain_and_encoded_names() {
+        assert_eq!(name(r#"Content-Disposition: attachment; filename="paper.pdf""#).as_deref(), Some("paper.pdf"));
+        assert_eq!(
+            name("Content-Disposition: attachment; filename=\"x.zip\"; filename*=UTF-8''Th%C3%A8se%20finale.zip").as_deref(),
+            Some("Thèse finale.zip")
+        );
+    }
+
+    #[test]
+    fn a_quoted_name_is_not_read_as_a_parameter() {
+        assert_eq!(
+            name(r#"Content-Disposition: attachment; filename="notes filename*=UTF-8''draft.zip""#).as_deref(),
+            Some("notes filename_=UTF-8''draft.zip")
+        );
+    }
+
+    #[test]
+    fn drops_folders_and_bad_escapes() {
+        assert_eq!(name("Content-Disposition: attachment; filename*=UTF-8''..%2F..%2Fevil.zip").as_deref(), Some("evil.zip"));
+        assert_eq!(name("Content-Disposition: attachment; filename*=UTF-8''a%+1b.pdf").as_deref(), Some("a%+1b.pdf"));
+        assert_eq!(name("Content-Type: application/pdf"), None);
+    }
 }

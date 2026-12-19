@@ -102,18 +102,36 @@ export function openExternal(url) {
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
+let reportDownloadError = null;
+
+/** Who shows a failed download; the dialog provider registers itself. */
+export function onDownloadError(handler) {
+  reportDownloadError = handler;
+  return () => {
+    if (reportDownloadError === handler) reportDownloadError = null;
+  };
+}
+
 /**
  * Save a file from the backend. In the desktop app this opens the system's
  * "Save as" window, so the user chooses the folder and the name; it resolves
- * to the saved path, or null when they cancel. In a browser it is a normal
- * download (a link with `download`, which stays in this window).
+ * to the saved path, or null when they cancel or it failed (the failure is
+ * shown in a dialog). In a browser it is a normal download (a link with
+ * `download`, which stays in this window).
  */
 export async function downloadFile(url) {
   if (isDesktop()) {
     try {
       return await invoke('save_download', { url });
-    } catch {
-      // Fall through to the plain download, which saves to Downloads.
+    } catch (error) {
+      const message = String(error?.message || error || '');
+      // Only an app without the command falls back to a plain download.
+      // A real failure (file open elsewhere, nothing compiled yet) is
+      // reported: a copy quietly landing in Downloads would hide it.
+      if (!/not found|not allowed/i.test(message)) {
+        reportDownloadError?.(message || 'The file could not be saved.');
+        return null;
+      }
     }
   }
   const link = document.createElement('a');

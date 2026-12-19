@@ -2,6 +2,7 @@ import React, {
   createContext, useCallback, useContext, useEffect, useMemo, useRef, useState,
 } from 'react';
 import { AlertTriangle, Info, MessageSquareText, X } from 'lucide-react';
+import { onDownloadError } from '../../services/desktop.js';
 
 const DialogContext = createContext(null);
 
@@ -50,6 +51,12 @@ export function DialogProvider({ children }) {
     confirm: (config) => open({ type: 'confirm', confirmLabel: 'Confirm', ...config }),
     alert: (config) => open({ type: 'alert', confirmLabel: 'Close', ...config }),
   }), [open]);
+
+  useEffect(() => onDownloadError((message) => api.alert({
+    title: 'Download failed',
+    message,
+    tone: 'danger',
+  })), [api]);
 
   const close = useCallback((value) => {
     const current = shownRef.current;
