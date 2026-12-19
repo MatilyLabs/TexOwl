@@ -183,3 +183,26 @@ body {
   background: rgb(var(--accent) / 0.18);
   outline: 1px solid rgb(var(--accent) / 0.55);
 }
+
+/* Dashboard share banner: a slow light sweep and a small bob of the logo. */
+.share-banner::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(100deg, transparent 30%, rgb(var(--accent) / 0.08) 50%, transparent 70%);
+  transform: translateX(-100%);
+  animation: share-sweep 6s ease-in-out 1.5s infinite;
+}
+@keyframes share-sweep {
+  0% { transform: translateX(-100%); }
+  30%, 100% { transform: translateX(100%); }
+}
+.share-banner-owl { animation: share-bob 3.5s ease-in-out infinite; }
+@keyframes share-bob {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-2px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .share-banner::after, .share-banner-owl { animation: none; }
+}

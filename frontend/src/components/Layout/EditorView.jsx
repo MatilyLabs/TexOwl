@@ -21,6 +21,7 @@ import HistoryPanel from '../History/HistoryPanel.jsx';
 import StatusBar from './StatusBar.jsx';
 import { createCursorStore } from './cursorStore.js';
 import { downloadFile } from '../../services/desktop.js';
+import { noteGoodCompile } from '../Dashboard/shareState.js';
 
 const IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp'];
 const PDF_EXTS = ['.pdf'];
@@ -818,6 +819,7 @@ export default function EditorView() {
         setCompiledDraft(Boolean(draft));
         setCompiledScope(scope || null);
         setPdfVersion(v => v + 1); // triggers binary refetch
+        if (success) noteGoodCompile(typeof localStorage === 'undefined' ? null : localStorage);
       }
 
       const partialWarnings = (scopeWarnings || []).map((message) => ({ type: 'warning', message }));

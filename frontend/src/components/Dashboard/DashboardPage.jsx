@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import ProjectDashboard from '../Projects/ProjectDashboard.jsx';
 import GithubConnectDialog from '../Github/GithubConnectDialog.jsx';
+import ShareBanner from './ShareBanner.jsx';
 import { fetchTexStatus } from '../Setup/texApi.js';
 import { getSyncOverview, providerLabel, timeAgo } from '../Sync/syncApi.js';
 import {
@@ -274,6 +275,8 @@ export default function DashboardPage() {
           )}
         </div>
       </div>
+
+      <ShareBanner />
 
       {/* Getting started */}
       {showChecklist && (
