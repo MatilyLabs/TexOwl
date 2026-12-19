@@ -11,7 +11,7 @@ import { useDialog } from '../Common/DialogProvider.jsx';
 import TexOwlLogo from '../Brand/TexOwlLogo.jsx';
 import SyncMenu from '../Sync/SyncMenu.jsx';
 import api from '../../services/api.js';
-import { BUG_URL, FEATURE_URL } from '../../services/desktop.js';
+import { BUG_URL, FEATURE_URL, downloadFile } from '../../services/desktop.js';
 import { GITHUB_PUSH_EVENT } from '../../services/github.js';
 
 const dispatchEditorEvent = (name, detail) => {
@@ -106,8 +106,8 @@ export default function Header() {
       { label: 'New folder', icon: <FolderPlus size={14} />, onClick: () => dispatchEditorEvent('texowl:new-folder') },
       { label: 'Add files or folder', icon: <Upload size={14} />, onClick: () => dispatchEditorEvent('texowl:upload-file') },
       { divider: true },
-      { label: 'Download project source', icon: <FileArchive size={14} />, onClick: async () => { await saveFirst(); window.open(`${api.defaults.baseURL}/projects/${id}/zip`, '_blank'); } },
-      { label: 'Download compiled PDF', icon: <FileType size={14} />, onClick: () => window.open(`${api.defaults.baseURL}/projects/${id}/pdf?download=1`, '_blank') },
+      { label: 'Download project source', icon: <FileArchive size={14} />, onClick: async () => { await saveFirst(); downloadFile(`${api.defaults.baseURL}/projects/${id}/zip`); } },
+      { label: 'Download compiled PDF', icon: <FileType size={14} />, onClick: () => downloadFile(`${api.defaults.baseURL}/projects/${id}/pdf?download=1`) },
     ],
     View: [
       { label: 'Toggle file panel', icon: <Menu size={14} />, onClick: () => dispatchEditorEvent('texowl:toggle-sidebar') },

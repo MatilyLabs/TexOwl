@@ -95,3 +95,18 @@ export async function installUpdate() {
 export function openExternal(url) {
   window.open(url, '_blank', 'noopener,noreferrer');
 }
+
+/**
+ * Save a file from the backend to the Downloads folder without leaving the
+ * app. A link with `download` keeps the request in this window, so the
+ * desktop app saves it itself; window.open would hand it to the browser.
+ */
+export function downloadFile(url) {
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = '';
+  link.rel = 'noopener';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}

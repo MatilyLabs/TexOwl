@@ -18,6 +18,7 @@ import { GITHUB_PUSH_EVENT } from '../../services/github.js';
 import { useSettingsStore } from '../../store/settingsStore.js';
 import { useDialog } from '../Common/DialogProvider.jsx';
 import HistoryPanel from '../History/HistoryPanel.jsx';
+import { downloadFile } from '../../services/desktop.js';
 
 const IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp'];
 const PDF_EXTS = ['.pdf'];
@@ -1369,7 +1370,7 @@ export default function EditorView() {
                       pdfUrl={pdfUrl}
                       compiling={compiling}
                       onSyncEdit={compiledScope || compiledDraft ? undefined : handleSyncEdit}
-                      onDownload={() => window.open(`${pdfUrl}&download=1`, '_blank')}
+                      onDownload={() => downloadFile(`${pdfUrl}&download=1`)}
                     />
                   </div>
                 </div>

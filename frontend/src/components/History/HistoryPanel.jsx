@@ -17,6 +17,7 @@ import {
 import api from '../../services/api.js';
 import { useDialog } from '../Common/DialogProvider.jsx';
 import { GITHUB_PUSH_EVENT } from '../../services/github.js';
+import { downloadFile } from '../../services/desktop.js';
 
 const statusLabel = { A: 'Added', M: 'Modified', D: 'Deleted', R: 'Renamed', C: 'Copied' };
 
@@ -274,7 +275,7 @@ export default function HistoryPanel({ projectId, onBeforeRestore, onRestored })
                 <div className="mb-3 overflow-hidden rounded-xl border border-line bg-panel">
                   <div className="flex gap-1 border-b border-line p-2">
                     <button onClick={() => compare(revision)} className="flex flex-1 items-center justify-center gap-1 rounded-md px-2 py-1.5 text-[11px] font-semibold text-muted hover:bg-sel hover:text-ink"><GitCompare size={12} /> Compare</button>
-                    <button onClick={() => window.open(`${api.defaults.baseURL}/projects/${projectId}/history/${revision.id}/download`, '_blank')} className="rounded-md p-1.5 text-muted hover:bg-sel hover:text-ink" title="Download this version"><Download size={13} /></button>
+                    <button onClick={() => downloadFile(`${api.defaults.baseURL}/projects/${projectId}/history/${revision.id}/download`)} className="rounded-md p-1.5 text-muted hover:bg-sel hover:text-ink" title="Download this version"><Download size={13} /></button>
                     <button disabled={revision.id === revisions[0]?.id} onClick={() => restore(revision)} className="rounded-md p-1.5 text-muted hover:bg-sel hover:text-ink disabled:opacity-30" title="Restore complete project"><RotateCcw size={13} /></button>
                   </div>
                   <div className="max-h-48 overflow-y-auto py-1">

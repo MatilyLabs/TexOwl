@@ -621,9 +621,9 @@ fn main() {
                         false
                     }
                 })
-                // Downloads, "open PDF" and outside links use window.open:
-                // hand them to the user's browser, which can reach the
-                // local backend too.
+                // "Open PDF" and outside links use window.open: hand them to
+                // the user's browser, which can reach the local backend
+                // too. Downloads stay in this window (on_download below).
                 .on_new_window(|url, _features| {
                     open_externally(&url);
                     NewWindowResponse::Deny

@@ -10,6 +10,7 @@ import {
 import FileIcon from '../Common/FileIcon.jsx';
 import { parseOutline } from './outline.js';
 import { renameTarget } from './renameTarget.js';
+import { downloadFile } from '../../services/desktop.js';
 
 const ALLOWED_EXTS = [
   '.tex', '.bib', '.txt', '.md', '.sty', '.cls', '.bst', '.bbl',
@@ -420,7 +421,7 @@ export default function Sidebar({
   }, [dialog, projectId, fetchTree, onFileDeleted, onBeforeFileChange]);
 
   const handleDownload = useCallback((node) => {
-    window.open(`${api.defaults.baseURL}${projectFileUrl(projectId, node.path)}?download=1`, '_blank');
+    downloadFile(`${api.defaults.baseURL}${projectFileUrl(projectId, node.path)}?download=1`);
   }, [projectId]);
 
   const handleMove = useCallback(async (filePath, targetFolder) => {
