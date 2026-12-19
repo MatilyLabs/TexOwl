@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-tex-default-state"
+description = "Enables the tex_default_state command without any pre-configured scope."
+commands.allow = ["tex_default_state"]
+
+[[permission]]
+identifier = "deny-tex-default-state"
+description = "Denies the tex_default_state command without any pre-configured scope."
+commands.deny = ["tex_default_state"]

@@ -17,6 +17,7 @@
     "allow-install-update",
     "allow-pick-tex-file",
     "allow-take-opened-files",
-    "allow-open-default-apps-settings"
+    "allow-open-default-apps-settings",
+    "allow-tex-default-state"
   ]
 }

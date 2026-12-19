@@ -8,6 +8,7 @@ fn main() {
             "pick_tex_file",
             "take_opened_files",
             "open_default_apps_settings",
+            "tex_default_state",
             "check_update",
             "install_update",
         ]),

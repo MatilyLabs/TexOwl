@@ -487,6 +487,45 @@ fn open_default_apps_settings() -> Result<(), String> {
     }
 }
 
+/// Does a double-click on a .tex file open TexOwl? "default", "other" or
+/// "unknown" (not Windows, or the registry could not be read). Windows keeps
+/// the user's choice under UserChoice; without one, the extension's own
+/// class decides.
+#[tauri::command]
+fn tex_default_state() -> &'static str {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let query = |key: &str, value: &[&str]| -> Option<String> {
+            let output = std::process::Command::new("reg")
+                .arg("query")
+                .arg(key)
+                .args(value)
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .ok()?;
+            output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+        };
+        const OURS: &str = "LaTeX document";
+        if let Some(choice) = query(
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.tex\UserChoice",
+            &["/v", "ProgId"],
+        ) {
+            return if choice.contains(OURS) { "default" } else { "other" };
+        }
+        match query(r"HKCR\.tex", &["/ve"]) {
+            Some(class) if class.contains(OURS) => "default",
+            Some(_) => "other",
+            None => "unknown",
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        "unknown"
+    }
+}
+
 /// Native "choose folder" dialog; None when the user cancels.
 #[tauri::command]
 async fn pick_folder(app: AppHandle, title: Option<String>, start: Option<String>) -> Option<String> {
@@ -595,6 +634,7 @@ fn main() {
             pick_tex_file,
             take_opened_files,
             open_default_apps_settings,
+            tex_default_state,
             check_update,
             install_update
         ])

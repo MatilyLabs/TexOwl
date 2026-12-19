@@ -42,6 +42,12 @@ export async function openDefaultAppsSettings() {
   return invoke('open_default_apps_settings');
 }
 
+/** Windows: is TexOwl the app a .tex file opens with? "default", "other" or "unknown". */
+export async function getTexDefaultState() {
+  if (!isDesktop()) return 'unknown';
+  try { return (await invoke('tex_default_state')) || 'unknown'; } catch { return 'unknown'; }
+}
+
 /** { version, platform, arch, updater } in the desktop app; null in a browser. */
 export async function getAppInfo() {
   if (!isDesktop()) return null;

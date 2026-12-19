@@ -12,7 +12,7 @@ import {
   GITHUB_CHANGED, announceGithubChange, disconnectGithub, getGithubStatus, isFromGithub,
 } from '../../services/github.js';
 import {
-  APP_VERSION, REPO_URL, isDesktop, openExternal, pickTexFile,
+  APP_VERSION, REPO_URL, getTexDefaultState, isDesktop, openDefaultAppsSettings, openExternal, pickTexFile,
 } from '../../services/desktop.js';
 import { useDialog } from '../Common/DialogProvider.jsx';
 
@@ -218,12 +218,24 @@ export default function DashboardPage() {
     action: { label: 'About', onClick: () => navigate('/app/about') },
   };
 
+  // Windows lets only the user make an app the default for a file type, so
+  // this is a step for them. It is read again when they come back from
+  // Settings.
+  const [texDefault, setTexDefault] = useState('unknown');
+  useEffect(() => {
+    const read = () => { getTexDefaultState().then(setTexDefault); };
+    read();
+    window.addEventListener('focus', read);
+    return () => window.removeEventListener('focus', read);
+  }, []);
+
   // ---------------------------------------------------------- checklist --
   const steps = [
     { key: 'tex', done: tex?.status === 'ready', label: 'Set up TeX', hint: 'TexOwl compiles with MiKTeX, TeX Live or MacTeX on your computer.', onClick: () => navigate('/app/setup') },
     { key: 'project', done: (projects?.length || 0) > 0, label: 'Create your first project', hint: 'Start from a template, upload a .zip or import from GitHub.', onClick: () => openCreate() },
     { key: 'sync', optional: true, done: Boolean(syncRoot), label: 'Choose a sync folder', hint: 'A copy in your cloud drive, readable from any device.', onClick: () => navigate('/app/sync') },
     ...(github?.configured ? [{ key: 'github', optional: true, done: Boolean(github?.connected), label: 'Connect GitHub', hint: 'Import private repositories.', onClick: () => setConnectOpen(true) }] : []),
+    ...(texDefault === 'unknown' ? [] : [{ key: 'default', optional: true, done: texDefault === 'default', label: 'Open .tex files with TexOwl', hint: 'Choose TexOwl for .tex in Windows Default apps. Windows asks you to confirm this yourself.', onClick: () => { openDefaultAppsSettings().catch(() => navigate('/app/about')); } }]),
     { key: 'star', optional: true, done: starred, label: 'Star TexOwl on GitHub', hint: 'It helps other people find a free LaTeX editor.', onClick: star },
   ];
   const doneCount = steps.filter((s) => s.done).length;
