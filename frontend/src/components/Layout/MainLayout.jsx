@@ -8,6 +8,7 @@ import useTheme from '../../hooks/useTheme.js';
 import { useDialog } from '../Common/DialogProvider.jsx';
 import TexOwlLogo from '../Brand/TexOwlLogo.jsx';
 import CreateProjectModal from '../Projects/CreateProjectModal.jsx';
+import SidebarShareCard from '../Dashboard/SidebarShareCard.jsx';
 import { checkForUpdate, isDesktop } from '../../services/desktop.js';
 
 const UPDATE_KEY = 'texowl-update-available';
@@ -139,6 +140,7 @@ export default function MainLayout() {
               ))}
             </ul>
           </nav>
+          <SidebarShareCard />
         </div>
       </aside>
 

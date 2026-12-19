@@ -7,7 +7,7 @@ export const SHARE_HIDDEN_UNTIL = 'texowl-share-hidden-until';
 export const SHARED = 'texowl-shared';
 
 export const COMPILES_BEFORE_ASKING = 5;
-export const HIDE_FOR_MS = 60 * 24 * 60 * 60 * 1000; // 60 days
+export const HIDE_FOR_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
 export const SHARE_URL = 'https://texowl.com/?ref=app';
 export const SHARE_TEXT = 'I write my LaTeX papers with TexOwl, a free LaTeX editor that works offline.';
@@ -32,8 +32,11 @@ export function hideShareBanner(store, now = Date.now()) {
   write(store, SHARE_HIDDEN_UNTIL, String(now + HIDE_FOR_MS));
 }
 
+export const SHARED_EVENT = 'texowl-shared';
+
 export function noteShared(store) {
   write(store, SHARED, '1');
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(SHARED_EVENT));
 }
 
 /** Where each share option goes; every one opens in the user's browser or mail app. */

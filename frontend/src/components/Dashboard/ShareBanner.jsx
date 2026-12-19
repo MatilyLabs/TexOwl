@@ -1,61 +1,36 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, Link2, Share2, X } from 'lucide-react';
-import ContextMenu from '../Common/ContextMenu.jsx';
-import { openExternal } from '../../services/desktop.js';
-import {
-  SHARE_URL, hideShareBanner, noteShared, shareTargets, shouldAskToShare,
-} from './shareState.js';
+import { SHARED_EVENT, hideShareBanner, shouldAskToShare } from './shareState.js';
+import useShare from './useShare.jsx';
 
 const store = typeof localStorage === 'undefined' ? null : localStorage;
 
-async function copyText(text) {
-  try {
-    await navigator.clipboard.writeText(text);
-  } catch {
-    const area = document.createElement('textarea');
-    area.value = text;
-    document.body.appendChild(area);
-    area.select();
-    document.execCommand('copy');
-    area.remove();
-  }
-}
-
 /**
  * A thin line on the dashboard asking people to tell a friend about TexOwl.
- * Shown only after a few good compiles; closing it hides it for 60 days,
+ * Shown only after a few good compiles; closing it hides it for 7 days,
  * and once they have shared it does not come back.
  */
 export default function ShareBanner() {
   const [visible, setVisible] = useState(() => shouldAskToShare(store));
-  const [menu, setMenu] = useState(null);
-  const [state, setState] = useState('ask'); // ask | copied | thanks
+  const [state, setState] = useState('ask'); // ask | copied | shared
   const timer = useRef(null);
   useEffect(() => () => clearTimeout(timer.current), []);
+  // Shared from the sidebar card: this line has done its job.
+  const sharedHere = useRef(false);
+  useEffect(() => {
+    const gone = () => { if (!sharedHere.current) setVisible(false); };
+    window.addEventListener(SHARED_EVENT, gone);
+    return () => window.removeEventListener(SHARED_EVENT, gone);
+  }, []);
 
-  if (!visible) return null;
-
-  const finish = (next) => {
-    noteShared(store);
+  const { copyLink, openMenu, menuNode } = useShare((next) => {
+    sharedHere.current = true;
     setState(next);
     clearTimeout(timer.current);
     timer.current = setTimeout(() => setVisible(false), 2500);
-  };
+  });
 
-  const copyLink = async () => {
-    await copyText(SHARE_URL);
-    finish('copied');
-  };
-
-  const openMenu = (event) => {
-    const rect = event.currentTarget.getBoundingClientRect();
-    setMenu({ x: rect.left, y: rect.bottom + 4 });
-  };
-
-  const items = shareTargets().map((target) => ({
-    label: target.label,
-    onClick: () => { openExternal(target.href); finish('thanks'); },
-  }));
+  if (!visible) return null;
 
   const close = () => { hideShareBanner(store); setVisible(false); };
 
@@ -81,12 +56,12 @@ export default function ShareBanner() {
           <button onClick={openMenu} aria-haspopup="menu" className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-panel px-3 py-1.5 text-xs font-semibold text-ink hover:bg-sel">
             <Share2 size={13} /> Share…
           </button>
-          <button onClick={close} title="Hide for now" aria-label="Hide" className="rounded-md p-1 text-muted hover:bg-sel hover:text-ink">
+          <button onClick={close} title="Hide for a week" aria-label="Hide for a week" className="rounded-md p-1 text-muted hover:bg-sel hover:text-ink">
             <X size={14} />
           </button>
         </div>
       )}
-      {menu && <ContextMenu items={items} pos={menu} onClose={() => setMenu(null)} />}
+      {menuNode}
     </div>
   );
 }
