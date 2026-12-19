@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, Link2, Share2, X } from 'lucide-react';
-import { SHARED_EVENT, hideShareBanner, shouldAskToShare } from './shareState.js';
+import { SHARED_EVENT, hideShareBanner, noteBannerShown, shouldAskToShare } from './shareState.js';
 import useShare from './useShare.jsx';
 
 const store = typeof localStorage === 'undefined' ? null : localStorage;
@@ -12,6 +12,8 @@ const store = typeof localStorage === 'undefined' ? null : localStorage;
  */
 export default function ShareBanner() {
   const [visible, setVisible] = useState(() => shouldAskToShare(store));
+  // Counted as today's showing; it stays until they leave the dashboard.
+  useEffect(() => { if (visible) noteBannerShown(store); }, []);
   const [state, setState] = useState('ask'); // ask | copied | shared
   const timer = useRef(null);
   useEffect(() => () => clearTimeout(timer.current), []);

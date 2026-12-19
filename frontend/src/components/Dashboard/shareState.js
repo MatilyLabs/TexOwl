@@ -5,6 +5,7 @@
 export const GOOD_COMPILES = 'texowl-good-compiles';
 export const SHARE_HIDDEN_UNTIL = 'texowl-share-hidden-until';
 export const SHARED = 'texowl-shared';
+export const SHARE_LAST_SHOWN = 'texowl-share-last-shown';
 
 export const COMPILES_BEFORE_ASKING = 5;
 export const HIDE_FOR_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
@@ -20,7 +21,19 @@ export function shouldAskToShare(store, now = Date.now()) {
   const compiles = Number(read(store, GOOD_COMPILES)) || 0;
   if (compiles < COMPILES_BEFORE_ASKING) return false;
   const hiddenUntil = Number(read(store, SHARE_HIDDEN_UNTIL)) || 0;
-  return now >= hiddenUntil;
+  if (now < hiddenUntil) return false;
+  // Once a day: only on the first dashboard visit of the day.
+  return read(store, SHARE_LAST_SHOWN) !== localDay(now);
+}
+
+/** The banner was shown today; it waits until tomorrow. */
+export function noteBannerShown(store, now = Date.now()) {
+  write(store, SHARE_LAST_SHOWN, localDay(now));
+}
+
+function localDay(ms) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
 }
 
 export function noteGoodCompile(store) {
